@@ -227,3 +227,40 @@ progression and performance must be tested separately on the handheld.
 No GPU system libraries are bundled.
 
 Local ISO inventory: `python tools/inspect_iso.py "Resident Evil Zero Disc1.iso"`.
+
+
+## v0.0.10 — Performance Control Center
+
+Generic in-game GLES overlay, no changes to guest assets/code or FIFO recovery.
+SELECT+L1 (keyboard F1) opens/closes; D-pad selects/changes, A changes, B closes.
+SELECT+R1 (F2) toggles FPS HUD; START+SELECT still exits. Controller input is
+captured while the panel is visible, but guest execution continues (no true pause).
+The overlay uses its own GLES shader and restores render state. When closed and
+HUD off, no overlay geometries are rendered.
+
+* Frameskip OFF/1/2/AUTO: experimental, live at GX display-copy boundaries.
+  1/2 omit one/two whole passes after a drawn pass, rather than dropping already
+  rendered swaps. Like upstream draw-rate, texture copies and EFB peeks can be
+  stale. GX commands, BP/token handling, FIFO routing and guest logic continue.
+  Use OFF if geometry, video, menus or audio regress. AUTO selects 0/1 with
+  hysteresis from guest display-copy FPS (<27, >40); no promise of speedup.
+  FPS HUD distinguishes guest display copies/s and actually drawn copies/s.
+* FPS and VSync live; driver may reject swap interval (logged).
+* EFB scale, system/stock performance governor and timed guest profile apply at
+  the next launch. No overclock. Sensor readings sampled every five seconds;
+  zero means unavailable on systems without the RK3326 sysfs paths.
+* Settings automatically save in performance.cfg, independently of saves and
+  shader cache. Legacy half-efb.flag, stock-performance.flag and
+  profile-gameplay.flag are honored before the first menu save; after that the
+  menu config takes precedence for those three. Delete performance.cfg and
+  half-efb.flag for factory graphics settings (100%). Other diagnostic flags
+  and headless.flag remain available. A forced legacy --draw-rate disables the
+  live generic frameskip to avoid mixing policies.
+* Profile retains the 240-second timed run; let it finish for sampler output.
+* CI checks menu draw/readback and input/cadence using synthetic Mesa/Xvfb
+  (no copyrighted game data). This is not a real R36S GPU/gameplay test.
+
+Suggested R36S test: delete half-efb.flag if present, preserve cache, launch
+without performance.cfg for default 100%; compare OFF, 1, 2 and AUTO at the same
+location for 20–30 seconds each. Return runtime.log and hardware.log; report
+actual game speed, visible flicker/texture corruption and audio/input response.

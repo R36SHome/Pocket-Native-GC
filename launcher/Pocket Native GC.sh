@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.9 Cortex-A35 Performance Lab"
+echo "Pocket Native GC v0.0.10 Performance Control Center"
 uname -a
 cat /etc/os-release
 free -m
@@ -23,7 +23,18 @@ if [ ! -f headless.flag ]; then
   export GCRT_VERBOSE=1
   unset PNGC_ASYNC_SHADERS PNGC_DISPLAY_PROBE PNGC_XFB_PROBE PNGC_XFB_RAM PNGC_FORCE_PRESENT
   unset PNGC_HALF_EFB PNGC_BASELINE_PERF PNGC_NO_SHADER_PREBUILD PNGC_PREBUILD_PROBE PNGC_NO_LINK_REPLAY PNGC_LEGACY_FIFO PNGC_FIFO_PROBE GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
-  [ ! -f half-efb.flag ] || export PNGC_HALF_EFB=1
+  # Settings are data, never sourced as shell commands. Legacy flags are defaults before the first menu save.
+  export PNGC_MENU_CONFIG="$ROOT/performance.cfg"
+  unset PNGC_MENU_GOVERNOR PNGC_MENU_PROFILE PNGC_MENU_PROBE
+  if [ -f "$PNGC_MENU_CONFIG" ]; then
+    grep -qx 'half=1' "$PNGC_MENU_CONFIG" && export PNGC_HALF_EFB=1
+    grep -qx 'governor=1' "$PNGC_MENU_CONFIG" && export PNGC_MENU_GOVERNOR=1
+    grep -qx 'profile=1' "$PNGC_MENU_CONFIG" && export PNGC_MENU_PROFILE=1
+  else
+    [ ! -f half-efb.flag ] || export PNGC_HALF_EFB=1
+    [ ! -f stock-performance.flag ] || export PNGC_MENU_GOVERNOR=1
+    [ ! -f profile-gameplay.flag ] || export PNGC_MENU_PROFILE=1
+  fi
   [ ! -f baseline-perf.flag ] || export PNGC_BASELINE_PERF=1
   [ ! -f no-shader-prebuild.flag ] || export PNGC_NO_SHADER_PREBUILD=1
   [ ! -f no-link-replay.flag ] || export PNGC_NO_LINK_REPLAY=1
@@ -41,7 +52,7 @@ if [ ! -f headless.flag ]; then
   [ ! -f baseline-perf.flag ] && [ ! -f capture.flag ] || capture_every=600
   args=(--seconds 240 --capture "$captures" --capture-every "$capture_every")
   [ ! -f profile.flag ] || args+=(--profile-from 5)
-  if [ -f profile-gameplay.flag ]; then
+  if [ -n "${PNGC_MENU_PROFILE:-}" ]; then
     profile_start=90
     if [ -r profile-start.txt ]; then
       IFS= read -r candidate < profile-start.txt

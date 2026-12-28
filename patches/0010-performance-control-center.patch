@@ -1,0 +1,470 @@
+--- a/frontend/src/frontend.cpp
++++ b/frontend/src/frontend.cpp
+@@ -57,6 +57,8 @@
+ namespace {
+ 
+ namespace sg = starlet::gx;
++
++#include "performance_menu.hpp"
+ 
+ std::uint64_t thread_cpu_ns() {
+     timespec t;
+@@ -643,6 +645,7 @@
+         if (port != 0) return p;
+         if (!have_sample) update();
+         p = sampled;
++        if (performance_menu::control.visible) return p;
+         if (navigating) nav.apply((now_ns() - start) / 1e9, p);
+         else if (script.active()) script.apply((now_ns() - start) / 1e9, p);
+         if (adjust) adjust(p);
+@@ -662,6 +665,18 @@
+         using starlet::host::bit;
+         const auto combo = bit(Input::start) | bit(Input::back);
+         if ((raw.buttons & combo) == combo) starlet::host::request_quit();
++        const auto menu_combo = bit(Input::back) | bit(Input::left_shoulder);
++        const auto hud_combo = bit(Input::back) | bit(Input::right_shoulder);
++        unsigned menu_buttons = 0;
++        const Uint8* menu_keys = SDL_GetKeyboardState(nullptr);
++        if ((raw.buttons & bit(Input::dpad_up)) || menu_keys[SDL_SCANCODE_UP]) menu_buttons |= 1;
++        if ((raw.buttons & bit(Input::dpad_down)) || menu_keys[SDL_SCANCODE_DOWN]) menu_buttons |= 2;
++        if ((raw.buttons & bit(Input::dpad_left)) || menu_keys[SDL_SCANCODE_LEFT]) menu_buttons |= 4;
++        if ((raw.buttons & bit(Input::dpad_right)) || menu_keys[SDL_SCANCODE_RIGHT]) menu_buttons |= 8;
++        if ((raw.buttons & bit(Input::south)) || menu_keys[SDL_SCANCODE_RETURN]) menu_buttons |= 16;
++        if ((raw.buttons & bit(Input::west)) || menu_keys[SDL_SCANCODE_ESCAPE]) menu_buttons |= 32;
++        if (performance_menu::control.input((raw.buttons & menu_combo) == menu_combo || menu_keys[SDL_SCANCODE_F1],
++                (raw.buttons & hud_combo) == hud_combo || menu_keys[SDL_SCANCODE_F2], menu_buttons)) return p;
+ #ifdef PORT_HAS_OVERLAY
+         if (overlay::captured()) return p;
+ #endif
+@@ -941,12 +956,34 @@
+     overlay::open_controllers = [&pads] { pads.open_controllers(); };
+ #endif
+ 
++    performance_menu::control.allowed = !draw_rate && !no_draw;
++    performance_menu::control.load();
+     Display display(game.title, windowed);
+     log("%s: GL renderer %s, %s\n", game.title, glGetString(GL_RENDERER), glGetString(GL_VERSION));
+     int width = 0, height = 0;
+     SDL_GL_GetDrawableSize(display.window, &width, &height);
+     log("Display: %dx%d\n", width, height);
+     if (std::getenv("PNGC_DISPLAY_PROBE")) {
++        if (std::getenv("PNGC_MENU_PROBE")) {
++            if (!generic_frameskip_probe()) fatal("Generic frameskip cadence probe failed");
++            auto& m = performance_menu::control;
++            if (!m.input(true, false, 0) || !m.visible) fatal("Menu input probe failed");
++            m.input(false, false, 0);
++            m.input(false, false, 8);
++            if (m.skip != 1) fatal("Menu frameskip selection probe failed");
++            glBindFramebuffer(GL_FRAMEBUFFER, 0);
++            glDisable(GL_SCISSOR_TEST);
++            glClearColor(0,0,0,1);
++            glClear(GL_COLOR_BUFFER_BIT);
++            if (!performance_menu::paint(display.window)) fatal("Menu rendering failed");
++            unsigned char pixel[4] = {};
++            glReadPixels(width*40/640, height*410/480, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
++            if (!pixel[0] && !pixel[1] && !pixel[2]) fatal("Menu rendered black");
++            m.input(false, false, 0);
++            m.input(false, false, 32);
++            if (m.visible) fatal("Menu close probe failed");
++            log("Performance menu probe: PASS (GLES pixels, input, skip cadence)\n");
++        }
+         if (std::getenv("PNGC_FIFO_PROBE")) {
+             if (!gx_fifo_probe()) fatal("GX FIFO probe failed");
+             log("GX FIFO probe: PASS (wrap, read enable, no duplicate, invalid distance, unlinked recording, linked burst, prefilled linked FIFO before new burst, stale suffix, mixed wrap, mutated RAM rejection)\n");
+@@ -1056,6 +1093,7 @@
+                 } else log("Capture: glReadPixels error=0x%x\n", unsigned(error));
+             } else log("Capture: skipped invalid drawable %dx%d\n", w, h);
+         }
++        performance_menu::before_swap(display.window);
+         SDL_GL_SwapWindow(display.window);
+         ++swaps;
+     });
+@@ -1162,7 +1200,9 @@
+         SDL_GL_GetDrawableSize(display.window, &dw, &dh);
+         // On the renderer's thread, after the commands queued so far.
+         const bool sample = field == 1 || field % diagnostic_period == 0;
+-        const bool force = field == 1 || (baseline_perf && sample) || ((force_frequent || xfb_ram) && field % 2 == 0);
++        const bool menu_force = performance_menu::control.refresh.exchange(false) ||
++            (performance_menu::control.visible && field % 4 == 0);
++        const bool force = menu_force || field == 1 || (baseline_perf && sample) || ((force_frequent || xfb_ram) && field % 2 == 0);
+         auto present = [vi_xfb = xfb, dw, dh, field, sample, force] {
+             if (!usable_drawable(dw, dh)) {
+                 ++invalid_extent;
+@@ -1227,6 +1267,10 @@
+             std::uint64_t cpu = thread_cpu_ns();
+             double secs = (now - stats.wall) / 1e9;
+             double frames = static_cast<double>(s.display_copies - stats.copies);
++            performance_menu::control.metrics(frames / secs, (s.drawn_frames - stats.drawn) / secs);
++            log("Menu perf: requested_skip=%u effective_skip=%u drawn=%.1f game=%.1f\n",
++                performance_menu::control.skip.load(), performance_menu::control.effective.load(),
++                (s.drawn_frames - stats.drawn) / secs, frames / secs);
+             const std::uint64_t gx_now = gx_cpu_ns;
+             double gx_ms = (gx_now - stats.gx) / 1e6;
+             double guest_ms = (cpu - stats.cpu) / 1e6 - (gx_thread ? 0.0 : gx_ms);
+--- /dev/null
++++ b/frontend/src/performance_menu.hpp
+@@ -0,0 +1,234 @@
++#pragma once
++// Pocket Native GC generic GLES control center. No guest code or resources are used.
++namespace performance_menu {
++struct Settings {
++    unsigned skip = 0, fps = 0, vsync = 1, half = 0, governor = 0, profile = 0;
++};
++struct Control {
++    Settings settings;
++    std::atomic<unsigned> skip{0}, fps{0}, vsync{1}, selection{0}, produced{0}, drawn{0}, effective{0};
++    std::atomic<unsigned> half{0}, governor{0}, profile{0};
++    std::atomic<bool> visible{false}, refresh{false};
++    std::string path;
++    bool allowed = true;
++    bool prev_menu = false, prev_hud = false;
++    unsigned prev_buttons = 0;
++    int auto_skip = 0;
++    bool suppress = false;
++    std::atomic<int> cpu_mhz{0}, gpu_mhz{0}, temp_c{0};
++    std::atomic<unsigned> swap_status{1};
++    void publish() {
++        skip = settings.skip; fps = settings.fps; vsync = settings.vsync;
++        half = settings.half; governor = settings.governor; profile = settings.profile;
++        effective = settings.skip == 3 ? auto_skip : settings.skip;
++        set_generic_frameskip(allowed ? effective.load() : 0);
++        refresh = true;
++    }
++    void load() {
++        settings.half = std::getenv("PNGC_HALF_EFB") != nullptr;
++        settings.governor = std::getenv("PNGC_MENU_GOVERNOR") != nullptr;
++        settings.profile = std::getenv("PNGC_MENU_PROFILE") != nullptr;
++        if (const char* p = std::getenv("PNGC_MENU_CONFIG")) path = p;
++        if (!path.empty()) if (auto* f = std::fopen(path.c_str(), "r")) {
++            char line[128], key[32]; unsigned v;
++            while (std::fgets(line, sizeof line, f)) {
++                if (std::sscanf(line, "%31[^=]=%u", key, &v) != 2) continue;
++                if (!std::strcmp(key,"frameskip") && v <= 3) settings.skip = v;
++                if (!std::strcmp(key,"fps") && v <= 1) settings.fps = v;
++                if (!std::strcmp(key,"vsync") && v <= 1) settings.vsync = v;
++                if (!std::strcmp(key,"half") && v <= 1) settings.half = v;
++                if (!std::strcmp(key,"governor") && v <= 1) settings.governor = v;
++                if (!std::strcmp(key,"profile") && v <= 1) settings.profile = v;
++            }
++            std::fclose(f);
++        }
++        publish();
++        log("Performance menu: SELECT+L1, SELECT+R1 FPS; skip=%u fps=%u vsync=%u config=%s\n",
++            settings.skip, settings.fps, settings.vsync, path.c_str());
++    }
++    void save() {
++        publish();
++        if (path.empty()) return;
++        const std::string tmp = path + ".tmp";
++        if (auto* f = std::fopen(tmp.c_str(), "w")) {
++            const int ok = std::fprintf(f,"frameskip=%u\nfps=%u\nvsync=%u\nhalf=%u\ngovernor=%u\nprofile=%u\n",
++                settings.skip,settings.fps,settings.vsync,settings.half,settings.governor,settings.profile);
++            const int closed = std::fclose(f);
++            if (ok > 0 && !closed && std::rename(tmp.c_str(),path.c_str()) == 0) return;
++            std::remove(tmp.c_str());
++        }
++        log("Performance menu: could not save %s\n", path.c_str());
++    }
++    // Edge-triggered, guest thread. Suppress combination until released.
++    bool input(bool chord, bool hud, unsigned buttons) {
++        const unsigned pressed = buttons & ~prev_buttons;
++        prev_buttons = buttons;
++        if (chord && !prev_menu) { visible = !visible.load(); refresh = true; suppress = true; }
++        if (hud && !prev_hud) { settings.fps ^= 1; save(); suppress = true; }
++        prev_menu = chord; prev_hud = hud;
++        if (visible) {
++            if (pressed & 1) selection = (selection + 5) % 6;
++            if (pressed & 2) selection = (selection + 1) % 6;
++            if (pressed & (4 | 8 | 16)) {
++                const unsigned delta = (pressed & 4) ? 3 : 1;
++                switch (selection.load()) {
++                    case 0: if (allowed) settings.skip = (settings.skip + delta) % 4; break;
++                    case 1: settings.fps ^= 1; break;
++                    case 2: settings.vsync ^= 1; break;
++                    case 3: settings.half ^= 1; break;
++                    case 4: settings.governor ^= 1; break;
++                    case 5: settings.profile ^= 1; break;
++                }
++                save();
++            }
++            if (pressed & 32) { visible = false; refresh = true; suppress = true; }
++            return true;
++        }
++        if (suppress) {
++            if (!chord && !hud && !buttons) suppress = false;
++            return true;
++        }
++        return false;
++    }
++    static int number(const char* path) {
++        int v = 0;
++        if (auto* f = std::fopen(path,"r")) { if (std::fscanf(f,"%d",&v)!=1) v=0; std::fclose(f); }
++        return v;
++    }
++    void metrics(double rate, double rendered) {
++        produced = unsigned(std::max(0.0, rate)*10);
++        drawn = unsigned(std::max(0.0, rendered)*10);
++        // Conservative hysteresis; auto never invokes skip 2.
++        if (rate < 27 && rate > 0) auto_skip = 1;
++        else if (rate > 40) auto_skip = 0;
++        if (settings.skip == 3) {
++            effective = auto_skip;
++            set_generic_frameskip(allowed ? effective.load() : 0);
++        }
++        // Fixed known RK3326 paths; unknown values remain N/A on other systems.
++        cpu_mhz = number("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")/1000;
++        gpu_mhz = number("/sys/class/devfreq/ff400000.gpu/cur_freq")/1000000;
++        temp_c = number("/sys/class/thermal/thermal_zone0/temp")/1000;
++    }
++};
++static Control control;
++
++// 5x7 uppercase bitmap font. Each row is a five-bit mask.
++static const unsigned char* glyph(char c) {
++    static const unsigned char table[][7] = {
++        {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},{30,17,17,17,17,17,30},
++        {31,16,16,30,16,16,31},{31,16,16,30,16,16,16},{14,17,16,23,17,17,15},{17,17,17,31,17,17,17},
++        {14,4,4,4,4,4,14},{7,2,2,2,18,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},
++        {17,27,21,21,17,17,17},{17,25,21,19,17,17,17},{14,17,17,17,17,17,14},{30,17,17,30,16,16,16},
++        {14,17,17,17,21,18,13},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},{31,4,4,4,4,4,4},
++        {17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,21,10},{17,17,10,4,10,17,17},
++        {17,17,10,4,4,4,4},{31,1,2,4,8,16,31},
++        {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},{30,1,1,14,1,1,30},
++        {2,6,10,18,31,2,2},{31,16,16,30,1,1,30},{14,16,16,30,17,17,14},{31,1,2,4,8,8,8},
++        {14,17,17,14,17,17,14},{14,17,17,15,1,1,14},
++        {0,0,0,0,0,12,12},{0,12,12,0,12,12,0},{0,0,0,31,0,0,0},{1,2,2,4,8,8,16},
++        {17,2,4,8,17,0,0},{0,4,4,31,4,4,0},{0,0,0,0,0,0,0}
++    };
++    if(c>='A'&&c<='Z') return table[c-'A'];
++    if(c>='0'&&c<='9') return table[26+c-'0'];
++    switch(c){case '.':return table[36];case ':':return table[37];case '-':return table[38];
++        case '/':return table[39];case '%':return table[40];case '+':return table[41];default:return table[42];}
++}
++struct Color { float r,g,b; };
++struct Vertex { float x,y,r,g,b; };
++struct Canvas {
++    std::vector<Vertex> v;
++    void rect(float x,float y,float w,float h,Color c) {
++        const Vertex a{x/320-1,1-y/240,c.r,c.g,c.b}, b{(x+w)/320-1,1-y/240,c.r,c.g,c.b},
++            d{x/320-1,1-(y+h)/240,c.r,c.g,c.b}, e{(x+w)/320-1,1-(y+h)/240,c.r,c.g,c.b};
++        v.insert(v.end(),{a,b,d,b,e,d});
++    }
++    void text(int x,int y,const char* s,int size,Color c) {
++        for(;*s;++s,x+=6*size) {
++            auto g=glyph(*s);
++            for(int j=0;j<7;++j) for(int i=0;i<5;++i)
++                if (g[j] & (16>>i)) rect(x+i*size,y+j*size,size,size,c);
++        }
++    }
++};
++static bool paint(SDL_Window* window) {
++    if (!control.visible && !control.fps) return true;
++    const Color white{.91f,.95f,1}, muted{.60f,.71f,.82f}, green{.35f,.93f,.70f}, panel{.055f,.08f,.13f};
++    Canvas c;
++    char line[96];
++    const unsigned f=control.produced, d=control.drawn;
++    std::snprintf(line,sizeof line,"GAME %u.%u / DRAW %u.%u",f/10,f%10,d/10,d%10);
++    if(control.visible) {
++        c.rect(30,28,580,424,panel); c.rect(30,28,580,4,green);
++        c.text(48,47,"POCKET NATIVE GC",3,white);
++        c.text(48,76,"PERFORMANCE CONTROL CENTER",2,muted);
++        c.text(48,103,line,2,green);
++        const char* labels[]={"FRAMESKIP EXP","FPS HUD","VSYNC","EFB SCALE","GOVERNOR","PROFILE"};
++        const char* skips[]={"OFF","1","2","AUTO"};
++        const char* values[]={control.allowed?skips[control.skip.load()]:"LOCKED",control.fps?"ON":"OFF",
++            control.vsync?"ON":"OFF",control.half?"50% NEXT":"100% NEXT",
++            control.governor?"PERF NEXT":"SYSTEM NEXT",control.profile?"ON NEXT":"OFF NEXT"};
++        for(unsigned i=0;i<6;++i) {
++            const int y=132+i*37;
++            c.rect(46,y,548,32, i==control.selection ? Color{.13f,.29f,.31f}:Color{.09f,.13f,.19f});
++            c.text(58,y+9,labels[i],2,white); c.text(408,y+9,values[i],2,i==control.selection?green:muted);
++        }
++        std::snprintf(line,sizeof line,"CPU %d MHZ GPU %d MHZ TEMP %d C",control.cpu_mhz.load(),control.gpu_mhz.load(),control.temp_c.load());
++        c.text(48,365,line,2,muted);
++        c.text(48,386,"SKIP MAY CAUSE VISUAL BUGS",2,green);
++        c.text(48,407,"NEXT: REOPEN PORT / GAME RUNS",2,muted);
++        c.text(48,430,"DPAD CHANGE  A SET  B CLOSE",2,white);
++    } else {
++        c.rect(8,8, 300,24,panel); c.text(16,13,line,2,green);
++    }
++    int w=0,h=0; SDL_GL_GetDrawableSize(window,&w,&h);
++    if (w<=1||h<=1) return false;
++    static GLuint program=0,vao=0,vbo=0;
++    static bool attempted=false;
++    // Preserve state relied on by Starlet, including separate framebuffer binding.
++    GLint prior_program,prior_vao,prior_vbo,prior_fbo,viewport[4];
++    GLboolean mask[4]; glGetIntegerv(GL_CURRENT_PROGRAM,&prior_program);
++    glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&prior_vao);glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&prior_vbo);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&prior_fbo);glGetIntegerv(GL_VIEWPORT,viewport);
++    glGetBooleanv(GL_COLOR_WRITEMASK,mask);
++    const GLenum caps[]={GL_DEPTH_TEST,GL_STENCIL_TEST,GL_SCISSOR_TEST,GL_CULL_FACE,GL_BLEND,GL_RASTERIZER_DISCARD};
++    GLboolean enabled[6];for(unsigned i=0;i<6;++i) enabled[i]=glIsEnabled(caps[i]);
++    if(!attempted) {
++        attempted=true;
++        auto shader=[](GLenum kind,const char* source) {
++            GLuint s=glCreateShader(kind);glShaderSource(s,1,&source,nullptr);glCompileShader(s);
++            GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok); if(!ok){glDeleteShader(s);return GLuint(0);}return s;
++        };
++        GLuint vs=shader(GL_VERTEX_SHADER,"#version 300 es\nlayout(location=0) in vec2 p; layout(location=1) in vec3 c; out vec3 rgb; void main(){gl_Position=vec4(p,0,1);rgb=c;}");
++        GLuint fs=shader(GL_FRAGMENT_SHADER,"#version 300 es\nprecision mediump float; in vec3 rgb; out vec4 outcol; void main(){outcol=vec4(rgb,1);}");
++        if(vs&&fs){program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);glLinkProgram(program);
++            GLint ok=0;glGetProgramiv(program,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(program);program=0;}}
++        if(vs)glDeleteShader(vs);if(fs)glDeleteShader(fs);
++        if(program){glGenVertexArrays(1,&vao);glGenBuffers(1,&vbo);}
++        else log("Performance menu: GLES shader unavailable\n");
++    }
++    if(!program)return false;
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,w,h);
++    for(auto cap:caps)glDisable(cap);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
++    glUseProgram(program);glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,vbo);
++    glBufferData(GL_ARRAY_BUFFER,c.v.size()*sizeof(Vertex),c.v.data(),GL_STREAM_DRAW);
++    glEnableVertexAttribArray(0);glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
++    glEnableVertexAttribArray(1);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(2*sizeof(float)));
++    glDrawArrays(GL_TRIANGLES,0,static_cast<GLsizei>(c.v.size()));
++    glUseProgram(prior_program);glBindVertexArray(prior_vao);glBindBuffer(GL_ARRAY_BUFFER,prior_vbo);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,prior_fbo);glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
++    glColorMask(mask[0],mask[1],mask[2],mask[3]);for(unsigned i=0;i<6;++i)if(enabled[i])glEnable(caps[i]);
++    return true;
++}
++static void before_swap(SDL_Window* window) {
++    static int applied=-1;
++    const int target=control.vsync.load();
++    if(applied!=target) {
++        const int ok=SDL_GL_SetSwapInterval(target);
++        control.swap_status=ok==0 ? unsigned(target) : 2;
++        log("Performance menu: VSync requested=%d result=%s\n",target,ok==0?"OK":SDL_GetError());
++        applied=target;
++    }
++    paint(window);
++}
++} // namespace performance_menu
+--- a/runtime/include/gcrt/gx_starlet.hpp
++++ b/runtime/include/gcrt/gx_starlet.hpp
+@@ -45,6 +45,10 @@
+ 
+ GxBackend* starlet_backend(GxRenderer*, StarletOptions);
+ const GxStats& gx_stats();
++// Experimental generic frame skipping: 0, 1 or 2 copies omitted after a drawn copy.
++// Only applied by the GX worker at display-copy boundaries.
++void set_generic_frameskip(unsigned);
++bool generic_frameskip_probe();
+ // Guest thread. With a draw rate, the answer also decides whether the frame up to the next display copy draws.
+ bool begin_draw_pass();
+ // Guest thread: the next draw pass runs whatever the draw rate, for a copy the game makes only once.
+--- a/runtime/src/gx_starlet.cpp
++++ b/runtime/src/gx_starlet.cpp
+@@ -2,6 +2,7 @@
+ #include "gcrt/runtime.hpp"
+ #include "gcrt/sampler.hpp"
+ 
++#include <atomic>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -28,6 +29,27 @@
+ };
+ std::map<std::uint32_t, Xfb> xfbs;
+ std::uint32_t last_drawn_xfb = 0;
++// The menu publishes requests from the guest thread; the sink alone advances cadence.
++std::atomic<unsigned> generic_skip_request{0};
++bool generic_hold_xfb = false, generic_active = false;
++struct GenericCadence {
++    unsigned mode = 0, remaining = 0;
++    bool drawing = true;
++    void boundary(unsigned requested) {
++        if (requested != mode) {
++            mode = requested;
++            remaining = 0;
++            drawing = true;
++        } else if (!mode) {
++            drawing = true;
++        } else if (drawing) {
++            remaining = mode;
++            drawing = false;
++        } else if (--remaining == 0) {
++            drawing = true;
++        }
++    }
++};
+ 
+ // GX addresses are physical.
+ struct RamReader final : sg::MemoryReader {
+@@ -87,6 +109,8 @@
+     bool skip_draws = false;
+     sg::Decoder* decoder = nullptr;
+     DrawRate rate;
++    GenericCadence generic;
++    bool drawing() const { return rate.drawing && generic.drawing; }
+ 
+     std::map<std::uint32_t, unsigned> copy_targets;
+     bool draw(const sg::State& state, const sg::Draw& d, sg::MemoryReader& memory) override {
+@@ -122,7 +146,7 @@
+                 }
+             }
+         }
+-        if (renderer && !skip_draws && rate.drawing) renderer->draw(state, d, memory);
++        if (renderer && !skip_draws && drawing()) renderer->draw(state, d, memory);
+         return true;
+     }
+     bool invalidate_vertices() override { return true; }
+@@ -165,15 +189,27 @@
+         std::uint32_t destination = (state.bp(BP_COPY_DESTINATION) & 0x00FFFFFFu) << 5;
+         if (command & kCopyDisplay) {
+             ++stats.display_copies;
+-            if (rate.drawing) {
++            if (drawing()) {
+                 ++stats.drawn_frames;
+                 sg::DisplayCopy plan = sg::plan_display_copy(state, {source, size, stride, command & 3}, clear);
+                 xfbs[destination] = {plan.width, plan.height, plan.stride};
+-                if (draw_gap_ns) last_drawn_xfb = destination;
++                last_drawn_xfb = destination;
++                generic_hold_xfb = false;
+                 if (renderer) renderer->display_copy(plan, destination);
+             }
+             if (draw_gap_ns) rate.next_frame();
+-        } else if (rate.drawing) {
++            else {
++                // Like upstream draw-rate, skip whole draw passes/copies, never FIFO or BP/token decoding.
++                // A skipped frame can leave EFB copies/peeks stale: opt-in only.
++                if (!generic.drawing) generic_hold_xfb = true;
++                const auto previous = generic.mode;
++                generic.boundary(generic_skip_request.load(std::memory_order_relaxed));
++                generic_active = generic.mode != 0;
++                if (previous != generic.mode)
++                    log("GX generic frameskip: %u (experimental)\n", generic.mode);
++                if (generic.mode && !last_drawn_xfb && xfbs.count(destination)) last_drawn_xfb = destination;
++            }
++        } else if (drawing()) {
+             ++stats.texture_copies;
+             // The SDK selects this pixel format only for depth copies.
+             bool depth = (state.bp(BP_PE_CONTROL) & 7) == kPixelFormatZ24;
+@@ -291,7 +327,7 @@
+ 
+ } // namespace
+ 
+-std::uint32_t shown_xfb(std::uint32_t address) { return last_drawn_xfb ? last_drawn_xfb : address; }
++std::uint32_t shown_xfb(std::uint32_t address) { return last_drawn_xfb && (draw_gap_ns || generic_active || generic_hold_xfb) ? last_drawn_xfb : address; }
+ 
+ bool begin_draw_pass() {
+     if (!draw_gap_ns) return true;
+@@ -303,6 +339,20 @@
+         gc_gather_store(0xCC008000u, byte, 1);
+     return guest_rate.drawing;
+ }
++
++bool generic_frameskip_probe() {
++    GenericCadence c;
++    c.boundary(1);
++    if (!c.drawing) return false;
++    c.boundary(1); if (c.drawing) return false;
++    c.boundary(1); if (!c.drawing) return false;
++    c.boundary(2); if (!c.drawing) return false;
++    c.boundary(2); if (c.drawing) return false;
++    c.boundary(2); if (c.drawing) return false;
++    c.boundary(2); if (!c.drawing) return false;
++    c.boundary(2); c.boundary(0); return c.drawing && !c.remaining;
++}
++void set_generic_frameskip(unsigned count) { generic_skip_request.store(count > 2 ? 2 : count, std::memory_order_relaxed); }
+ 
+ void request_draw_pass() { draw_requested = draw_gap_ns != 0; }
+ 

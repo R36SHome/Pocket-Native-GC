@@ -58,7 +58,7 @@ hardware_cleanup() {
 }
 hardware_start() {
   hardware_snapshot > "$ROOT/logs/hardware.log"
-  if [ -f "$ROOT/stock-performance.flag" ]; then
+  if [ -n "${PNGC_MENU_GOVERNOR:-}" ]; then
     hardware_stock_performance
     hardware_snapshot >> "$ROOT/logs/hardware.log"
   fi
