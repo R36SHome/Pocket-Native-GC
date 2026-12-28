@@ -80,9 +80,10 @@ jobs:
           git -C upstream diff --check
       - name: Instrument GX wait callers
         run: python3 tools/instrument_gx_wait_reasons.py upstream
-      - name: Apply experimental ordered EFB writes
+      - name: Apply dev4 synchronous EFB writes and adaptive depth readback
         run: |
-          python3 tools/optimize_gx_dev3.py upstream
+          python3 tools/optimize_gx_dev4.py upstream
+          git -C upstream/third_party/starlet diff --check
           git -C upstream diff --check
       - name: Build and test
         run: |
@@ -101,6 +102,7 @@ jobs:
           grep -F 'Shader startup probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'mutated RAM rejection)' /tmp/pngc-probe/display.log
           grep -F 'XFB probe: PASS' /tmp/pngc-probe/display.log
+          grep -F 'EFB adaptive depth probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'Display: probe completed (no guest boot)' /tmp/pngc-probe/display.log
       - name: Baseline comparison smoke test
         run: |
@@ -115,6 +117,7 @@ jobs:
             xvfb-run -a -s '-screen 0 800x600x24' timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/half.log
           grep -F 'XFB probe: half internal EFB' /tmp/pngc-probe/half.log
           grep -F 'XFB probe: PASS' /tmp/pngc-probe/half.log
+          grep -F 'EFB adaptive depth probe: PASS' /tmp/pngc-probe/half.log
           bash -n launcher/hardware.sh
           bash -n 'launcher/Pocket Native GC.sh'
       - name: Performance menu and skip cadence smoke test (CI only)
@@ -133,12 +136,12 @@ jobs:
           cp launcher/hardware.sh dist/pocket-native-gc/bin/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.11-dev3 GX Ordered EFB - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.11-dev4 Stability and EFB Readback - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.11-dev3-arm64
+          name: Pocket-Native-GC-v0.0.11-dev4-arm64
           path: dist/
 

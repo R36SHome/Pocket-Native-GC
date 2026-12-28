@@ -10,6 +10,7 @@ touch "$root/Resident Evil Zero Disc1.iso" "$root/bin/gcbe" "$root/bin/gc-headle
 cat > "$root/bin/pocket-native-gc" <<'MOCK'
 #!/bin/bash
 printf '%s\n' "$@" > "$MOCK_ARGS"
+printf '%s\n' "${PNGC_ASYNC_EFB_POKE-unset}" "${PNGC_FULL_DEPTH_READBACK-unset}" > "$MOCK_ENV"
 MOCK
 cat > "$base/mock/timeout" <<'MOCK'
 #!/bin/bash
@@ -19,7 +20,7 @@ shift 3
 exec "$@"
 MOCK
 chmod +x "$base/mock/timeout" "$root/bin/pocket-native-gc"
-export PATH="$base/mock:$PATH" MOCK_ARGS="$base/args" MOCK_TIMEOUT="$base/timeout"
+export PATH="$base/mock:$PATH" MOCK_ARGS="$base/args" MOCK_TIMEOUT="$base/timeout" MOCK_ENV="$base/env"
 run() { rm -f "$MOCK_ARGS" "$MOCK_TIMEOUT"; bash "$base/launch.sh"; [[ -s "$MOCK_ARGS" ]]; }
 run
 ! grep -qx -- --seconds "$MOCK_ARGS"
@@ -42,4 +43,15 @@ grep -qx -- --seconds "$MOCK_ARGS"
 grep -qx -- --profile-from "$MOCK_ARGS"
 grep -qx 5 "$MOCK_ARGS"
 grep -qx 600 "$MOCK_TIMEOUT"
+# A stale flag and inherited environment cannot enable the retired async path.
+rm -f "$root/profile.flag"
+touch "$root/async-efb-poke.flag"
+export PNGC_ASYNC_EFB_POKE=1 PNGC_FULL_DEPTH_READBACK=1
+run
+[[ "$(cat "$MOCK_ENV")" == $'unset\nunset' ]]
+grep -F 'Ignoring retired async-efb-poke.flag' "$root/logs/runtime.log"
+touch "$root/full-depth-readback.flag"
+run
+[[ "$(cat "$MOCK_ENV")" == $'unset\n1' ]]
+echo "Depth launcher: PASS (async retired, comparison flag isolated)"
 echo "Launcher timer: PASS (normal unlimited, menu profile, menu off, legacy profile)"

@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.10a Performance Control Center — Unlimited Play"
+echo "Pocket Native GC v0.0.11-dev4 Stability & EFB Readback — Unlimited Play"
 uname -a
 cat /etc/os-release
 free -m
@@ -35,8 +35,10 @@ if [ ! -f headless.flag ]; then
     [ ! -f stock-performance.flag ] || export PNGC_MENU_GOVERNOR=1
     [ ! -f profile-gameplay.flag ] || export PNGC_MENU_PROFILE=1
   fi
-  unset PNGC_ASYNC_EFB_POKE
-  [ ! -f async-efb-poke.flag ] || export PNGC_ASYNC_EFB_POKE=1
+  # dev3 async poke is retired; stale flags cannot re-enable it.
+  unset PNGC_ASYNC_EFB_POKE PNGC_FULL_DEPTH_READBACK
+  [ ! -f async-efb-poke.flag ] || echo "Ignoring retired async-efb-poke.flag"
+  [ ! -f full-depth-readback.flag ] || export PNGC_FULL_DEPTH_READBACK=1
   [ ! -f baseline-perf.flag ] || export PNGC_BASELINE_PERF=1
   [ ! -f no-shader-prebuild.flag ] || export PNGC_NO_SHADER_PREBUILD=1
   [ ! -f no-link-replay.flag ] || export PNGC_NO_LINK_REPLAY=1

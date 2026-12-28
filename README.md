@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.9 — Cortex-A35 Performance Lab
+# Pocket Native GC v0.0.11-dev4 — Stability & EFB Readback
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -276,3 +276,37 @@ The headless and synthetic diagnostic probes remain bounded or self-terminating
 as before. Normal gameplay no longer automatically recovers from a hard hang.
 Launcher-only change, unchanged compiled runtime source; CI covers normal
 launch and opt-in diagnostic timer using a mocked executable (no game files).
+
+## v0.0.11-dev4 — Stability & EFB Readback
+
+The dev3 opt-in asynchronous EFB poke caused a black screen after the menu
+on the handheld; synchronous writes worked. The asynchronous path has been
+removed, and the launcher ignores the obsolete async-efb-poke.flag.
+All GX/CP routing, EFB read/write, token snapshot and DMA barriers remain.
+
+In the stable dev3 comparison (~40 seconds), EFB reads accounted for 66.98%
+of measured GX drain time, CP routing changes 32.42%. This includes preceding
+queued work, not only the pixel transfer. No FIFO saturation was recorded.
+The new default performs an exact one-pixel D24 read for the first live main
+EFB depth query in each write generation, using the same pack shader and
+synchronous GL execution. Repeating that pixel reuses its valid value; a
+different query promotes to the old full-depth cache. Existing write counters
+invalidate both caches. No stale snapshot, guessed depth, resolution reduction,
+or frameskip is introduced. Color, strip and token snapshot paths are unchanged.
+Multiple distinct depth reads per generation may cost one additional readback;
+benefit on real Mali hardware remains unmeasured.
+
+For an isolated A/B comparison, create full-depth-readback.flag in the port
+root to restore whole-EFB depth reads only. Remove it for the adaptive default.
+Unlike baseline-perf.flag, it does not change unrelated optimizations.
+The EFB readback log now reports point/full reads, cache hits, live main EFB
+color reads and elapsed renderer-side milliseconds (including queued GL work).
+GX reason still includes the guest-side barrier time.
+
+CI exercises fake GLES transfer sizes/cache invalidation, a synthetic real
+Mesa point/full depth-value parity test at full and half scale, the existing
+FIFO/XFB/menu probes, and stale-flag launcher handling. No guest data is used.
+Keep performance.cfg with half=0, frameskip=0 and profile=0; preserve saves and
+cache. Device validation and a manual START+SELECT exit remain necessary.
+The normal launch remains unlimited; independent recovery from a hard hang
+is not implemented. No CP barriers have been weakened in this version.
