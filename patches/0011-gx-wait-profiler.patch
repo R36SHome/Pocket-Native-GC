@@ -1,0 +1,40 @@
+--- a/runtime/src/gx.cpp
++++ b/runtime/src/gx.cpp
+@@ -100,11 +100,36 @@
+         });
+         thread.detach();
+     }
++    // Guest-side aggregate counters; no changes to FIFO or wait semantics.
++    struct WaitProfile {
++        std::uint64_t calls = 0, blocked = 0, ns = 0, max_ns = 0;
++    };
++    WaitProfile queue_profile, drain_profile;
++    std::uint64_t profile_last = 0;
++    void report_profile(std::uint64_t now) {
++        if (!profile_last) profile_last = now;
++        if (now - profile_last < 2000000000ull) return;
++        log("GX profiler: interval_ms=%.3f queue_calls=%llu queue_blocked=%llu queue_ms=%.3f queue_max_ms=%.3f drain_calls=%llu drain_blocked=%llu drain_ms=%.3f drain_max_ms=%.3f\n",
++            (now - profile_last) / 1e6,
++            (unsigned long long)queue_profile.calls, (unsigned long long)queue_profile.blocked,
++            queue_profile.ns / 1e6, queue_profile.max_ns / 1e6,
++            (unsigned long long)drain_profile.calls, (unsigned long long)drain_profile.blocked,
++            drain_profile.ns / 1e6, drain_profile.max_ns / 1e6);
++        queue_profile = {}; drain_profile = {}; profile_last = now;
++    }
+     template <class Ready> void wait(std::unique_lock<std::mutex>& lock, const char* what, Ready ready) {
++        auto& p = what[0] == 'f' ? queue_profile : drain_profile;
++        ++p.calls;
+         if (ready()) return;
+         const std::uint64_t since = now_ns();
+         progress.wait(lock, ready);
+-        note_stall(what, now_ns() - since);
++        const auto end = now_ns();
++        const auto elapsed = end - since;
++        ++p.blocked;
++        p.ns += elapsed;
++        p.max_ns = std::max(p.max_ns, elapsed);
++        note_stall(what, elapsed);
++        report_profile(end);
+     }
+     void post(Item item, std::size_t limit) {
+         std::unique_lock<std::mutex> lock(mutex);
