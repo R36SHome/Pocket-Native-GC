@@ -80,6 +80,10 @@ jobs:
           git -C upstream diff --check
       - name: Instrument GX wait callers
         run: python3 tools/instrument_gx_wait_reasons.py upstream
+      - name: Apply experimental ordered EFB writes
+        run: |
+          python3 tools/optimize_gx_dev3.py upstream
+          git -C upstream diff --check
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS=-mtune=cortex-a35 -DCMAKE_CXX_FLAGS=-mtune=cortex-a35 -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
@@ -129,12 +133,12 @@ jobs:
           cp launcher/hardware.sh dist/pocket-native-gc/bin/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.11-dev2 GX Wait Attribution - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.11-dev3 GX Ordered EFB - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.11-dev2-arm64
+          name: Pocket-Native-GC-v0.0.11-dev3-arm64
           path: dist/
 
