@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.11-dev5 GX/GL Pipeline — Unlimited Play"
+echo "Pocket Native GC v0.0.11-dev6 Native Performance Optimization — Unlimited Play"
 uname -a
 cat /etc/os-release
 free -m
@@ -36,10 +36,13 @@ if [ ! -f headless.flag ]; then
     [ ! -f profile-gameplay.flag ] || export PNGC_MENU_PROFILE=1
   fi
   # dev3 async poke is retired; stale flags cannot re-enable it.
-  unset PNGC_ASYNC_EFB_POKE PNGC_FULL_DEPTH_READBACK PNGC_LATE_GL_SEGMENTS
+  unset PNGC_ASYNC_EFB_POKE PNGC_FULL_DEPTH_READBACK PNGC_LATE_GL_SEGMENTS PNGC_EARLY_GL_SEGMENTS PNGC_LEGACY_DEPTH_POINT PNGC_NO_AUTO_CPU_PROFILE
   [ ! -f async-efb-poke.flag ] || echo "Ignoring retired async-efb-poke.flag"
   [ ! -f full-depth-readback.flag ] || export PNGC_FULL_DEPTH_READBACK=1
   [ ! -f late-gl-segments.flag ] || export PNGC_LATE_GL_SEGMENTS=1
+  [ ! -f early-gl-segments.flag ] || export PNGC_EARLY_GL_SEGMENTS=1
+  [ ! -f legacy-depth-point.flag ] || export PNGC_LEGACY_DEPTH_POINT=1
+  [ ! -f no-auto-cpu-profile.flag ] || export PNGC_NO_AUTO_CPU_PROFILE=1
   [ ! -f baseline-perf.flag ] || export PNGC_BASELINE_PERF=1
   [ ! -f no-shader-prebuild.flag ] || export PNGC_NO_SHADER_PREBUILD=1
   [ ! -f no-link-replay.flag ] || export PNGC_NO_LINK_REPLAY=1

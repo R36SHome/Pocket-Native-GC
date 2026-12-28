@@ -11,6 +11,7 @@ cat > "$root/bin/pocket-native-gc" <<'MOCK'
 #!/bin/bash
 printf '%s\n' "$@" > "$MOCK_ARGS"
 printf '%s\n' "${PNGC_ASYNC_EFB_POKE-unset}" "${PNGC_FULL_DEPTH_READBACK-unset}" "${PNGC_LATE_GL_SEGMENTS-unset}" > "$MOCK_ENV"
+printf '%s\n' "${PNGC_EARLY_GL_SEGMENTS-unset}" "${PNGC_LEGACY_DEPTH_POINT-unset}" "${PNGC_NO_AUTO_CPU_PROFILE-unset}" > "$MOCK_DEV6"
 MOCK
 cat > "$base/mock/timeout" <<'MOCK'
 #!/bin/bash
@@ -20,7 +21,7 @@ shift 3
 exec "$@"
 MOCK
 chmod +x "$base/mock/timeout" "$root/bin/pocket-native-gc"
-export PATH="$base/mock:$PATH" MOCK_ARGS="$base/args" MOCK_TIMEOUT="$base/timeout" MOCK_ENV="$base/env"
+export PATH="$base/mock:$PATH" MOCK_ARGS="$base/args" MOCK_TIMEOUT="$base/timeout" MOCK_ENV="$base/env" MOCK_DEV6="$base/dev6"
 run() { rm -f "$MOCK_ARGS" "$MOCK_TIMEOUT"; bash "$base/launch.sh"; [[ -s "$MOCK_ARGS" ]]; }
 run
 ! grep -qx -- --seconds "$MOCK_ARGS"
@@ -60,6 +61,14 @@ run
 rm -f "$root/late-gl-segments.flag"
 run
 [[ "$(cat "$MOCK_ENV")" == $'unset\nunset\nunset' ]]
+export PNGC_EARLY_GL_SEGMENTS=1 PNGC_LEGACY_DEPTH_POINT=1 PNGC_NO_AUTO_CPU_PROFILE=1
+run
+[[ "$(cat "$MOCK_DEV6")" == $'unset\nunset\nunset' ]]
+touch "$root/early-gl-segments.flag" "$root/legacy-depth-point.flag" "$root/no-auto-cpu-profile.flag"
+run
+[[ "$(cat "$MOCK_DEV6")" == $'1\n1\n1' ]]
+! grep -qx -- --seconds "$MOCK_ARGS"
+echo "Dev6 launcher: PASS (comparison flags isolated, no timer)"
 echo "Pipeline launcher: PASS (isolated late segments comparison)"
 echo "Depth launcher: PASS (async retired, comparison flag isolated)"
 echo "Launcher timer: PASS (normal unlimited, menu profile, menu off, legacy profile)"

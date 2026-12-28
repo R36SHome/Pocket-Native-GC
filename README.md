@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.11-dev5 — GX/GL Pipeline
+# Pocket Native GC v0.0.11-dev6 — Native Performance Optimization
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -355,3 +355,61 @@ Mesa point/full parity probes at full and half scale. The mock launcher
 checks that the new comparison flag is isolated and the old unsafe flag
 remains retired. The handheld run must still measure actual performance;
 keep the same scene, frameskip=0, half=0, vsync=0 and profile=0.
+
+
+## v0.0.11-dev6 — Native Performance Optimization
+
+The dev5 handheld run did not improve gameplay FPS (~14.3–14.5). It
+reduced part of point readback wall time but increased segments, guest,
+GX and GL CPU time. The separate Remake package's logs show fewer draw
+calls and no live EFB reads in the reported intervals; its game workload
+and game-specific native routines differ. The public gekko-recomp
+reference fbe643b is 38 commits behind our pin (Starlet 83 behind).
+No external game-specific code, addresses, shader lists, or assets were
+copied. No evidence supports replacing this runtime with the older one.
+
+Dev6 returns to the original segment policy by default; the dev5
+64-record policy is an isolated comparison via early-gl-segments.flag.
+All FIFO routing, CP/PE barriers, synchronous EFB writes, full resolution,
+cache invalidation, and frame pacing remain unchanged.
+
+At full resolution, a single live depth point tries a synchronous
+ES 3.1 compute shader loading the same D24 texel and using the original
+roundEven(depth * 16777215) conversion. The four-byte SSBO is mapped with
+a buffer-update barrier; it cannot skip the preceding GPU work.
+The first 16 points compare against the legacy packed RGBA8 result and
+return that reference. The first method alternates, excluding two
+warmup pairs. Compute is selected only if the exact results match and
+its seven first-read timings total at least 10% less than the seven
+legacy timings. This is a heuristic, not a controlled GPU benchmark.
+Once selected, compare every 120th point; on an error or mismatch,
+permanently return to the proven legacy point method for this run.
+An actual GPU/driver hang cannot be repaired by an in-process fallback.
+Whole-buffer, snapshot, color and strip paths are unchanged; half-scale
+mode stays on the old point method. legacy-depth-point.flag disables
+the new test, without changing resolution or segmentation. No flag needed
+for ordinary operation.
+
+D24 compute log: mode=0 off, 1 qualification, 2 compute selected,
+3 legacy selected. Attempts/matches/failures and compute wall time are
+interval deltas; first-read comparison times are cumulative for the
+qualification. EFB stages remain wall times, not GPU-only times.
+
+For CPU diagnosis, after 30 seconds and two consecutive five-second
+slow draw-heavy windows (5–23 FPS, >=200 logical draws/frame; not during
+D24 qualification), collect a bounded guest-thread sampler at 100 Hz
+for ~10 seconds (max 2048 slots), then freeze it on that thread.
+Report hotspot addresses/host symbols to runtime.log and write
+cpu-hotspots.txt in the current capture folder. These are statistical
+wall samples; the dump includes CPU deltas for further analysis.
+The reporting interval may incur a hitch; exclude it from comparisons.
+The automatic sample runs only once, does not stop gameplay, and is
+disabled in explicit profiling or baseline mode. no-auto-cpu-profile.flag
+disables it independently. No game-specific function is replaced.
+
+CI checks synthetic point/full equality and 16 comparison pairs on
+Mesa GLES, including writes and distinct coordinates, retains the older
+FIFO/renderer/menu/XFB probes, and verifies launcher flags and unlimited
+play. CI is not Mali/R36S validation. Use identical scenes and settings
+(half=0, frameskip=0, vsync=0, profile=0); play at least 90 seconds and
+exit normally. Send runtime.log and, if present, cpu-hotspots.txt.
