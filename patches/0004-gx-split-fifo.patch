@@ -167,14 +167,13 @@
  bool gx_busy() {
 --- a/runtime/include/gcrt/gx.hpp
 +++ b/runtime/include/gcrt/gx.hpp
-@@ -51,6 +51,7 @@
+@@ -51,5 +51,6 @@
  void gx_trace_dump();
  // Guest thread: log CP/PE state without reading emulated MMIO.
  void gx_log_diagnostics();
 +bool gx_fifo_probe();
  
  } // namespace gcrt
- 
 --- a/frontend/src/frontend.cpp
 +++ b/frontend/src/frontend.cpp
 @@ -938,6 +938,10 @@
