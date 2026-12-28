@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.11-dev7 CPU & Command Processor Optimization — Unlimited Play"
+echo "Pocket Native GC v0.0.11-dev8 GX Draw Submission Optimization — Unlimited Play"
 uname -a
 cat /etc/os-release
 free -m
@@ -43,9 +43,10 @@ if [ ! -f headless.flag ]; then
   [ ! -f early-gl-segments.flag ] || export PNGC_EARLY_GL_SEGMENTS=1
   [ ! -f legacy-depth-point.flag ] || export PNGC_LEGACY_DEPTH_POINT=1
   [ ! -f no-auto-cpu-profile.flag ] || export PNGC_NO_AUTO_CPU_PROFILE=1
-  unset PNGC_LEGACY_GX_WORKER PNGC_LEGACY_PSQ
+  unset PNGC_LEGACY_GX_WORKER PNGC_LEGACY_PSQ PNGC_LEGACY_DRAW_SUBMIT
   [ ! -f legacy-gx-worker.flag ] || export PNGC_LEGACY_GX_WORKER=1
   [ ! -f legacy-psq.flag ] || export PNGC_LEGACY_PSQ=1
+  [ ! -f legacy-draw-submit.flag ] || export PNGC_LEGACY_DRAW_SUBMIT=1
   [ ! -f baseline-perf.flag ] || export PNGC_BASELINE_PERF=1
   [ ! -f no-shader-prebuild.flag ] || export PNGC_NO_SHADER_PREBUILD=1
   [ ! -f no-link-replay.flag ] || export PNGC_NO_LINK_REPLAY=1

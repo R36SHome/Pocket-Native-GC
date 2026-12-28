@@ -104,6 +104,15 @@ jobs:
         run: |
           clang++ -std=c++17 -O2 -Wall -Wextra -Iupstream/runtime/include -Iupstream/third_party/starlet/include tools/test_psq_dev7.cpp -o /tmp/pngc-psq-test
           /tmp/pngc-psq-test
+      - name: Apply dev8 exact GX draw submission optimizations
+        run: |
+          python3 tools/optimize_draw_dev8.py upstream
+          git -C upstream diff --check
+          git -C upstream/third_party/starlet diff --check
+      - name: Uniform cache parity test (ARM64 synthetic)
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra tools/test_uniform_dev8.cpp -o /tmp/pngc-uniform-test
+          /tmp/pngc-uniform-test
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS=-mtune=cortex-a35 -DCMAKE_CXX_FLAGS=-mtune=cortex-a35 -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
@@ -124,6 +133,7 @@ jobs:
           grep -F 'XFB probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'EFB adaptive depth probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'D24 compute probe: PASS' /tmp/pngc-probe/display.log
+          grep -F 'Dev8: GX draw submission=exact uniform reuse' /tmp/pngc-probe/display.log
           grep -F 'Display: probe completed (no guest boot)' /tmp/pngc-probe/display.log
       - name: Baseline comparison smoke test
         run: |
@@ -131,6 +141,7 @@ jobs:
           SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 PNGC_DISPLAY_PROBE=1 PNGC_FIFO_PROBE=1 PNGC_BASELINE_PERF=1 \
             xvfb-run -a timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/baseline.log
           grep -F 'GX FIFO probe: PASS' /tmp/pngc-probe/baseline.log
+          grep -F 'Dev8: GX draw submission=legacy' /tmp/pngc-probe/baseline.log
       - name: Half-resolution EFB smoke test
         run: |
           set -o pipefail
@@ -157,12 +168,12 @@ jobs:
           cp launcher/hardware.sh dist/pocket-native-gc/bin/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.11-dev7 CPU & Command Processor Optimization - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.11-dev8 GX Draw Submission Optimization - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.11-dev7-arm64
+          name: Pocket-Native-GC-v0.0.11-dev8-arm64
           path: dist/
 

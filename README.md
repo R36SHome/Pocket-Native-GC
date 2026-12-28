@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.11-dev7 — CPU & Command Processor Optimization
+# Pocket Native GC v0.0.11-dev8 — GX Draw Submission Optimization
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -444,3 +444,43 @@ The CI runs synthetic PSQ parity tests (73,748 checks), GX FIFO/synchronization
 tests including a held queue and ordered tasks in both worker modes, and
 the existing display and launcher checks. Actual R36S performance and
 compatibility remain to be measured in the same gameplay scene.
+
+## v0.0.11-dev8 — GX Draw Submission Optimization
+
+Dev7 logs (native 640x480, no frameskip) confirmed 36,787 avoided GX worker
+notifications (zero premature drain wakes), but the last heavy scene
+still measured 14.4–14.8 FPS with about 640–653 GX draws, 554–565 GL draw
+calls and 462–463 matrix uniform blocks per frame. Comparable intervals
+with 350–400 draws, four texture copies and one live peek averaged
+16.83 FPS in dev6 (15 intervals) and 18.01 FPS in dev7 (10 intervals).
+The heavier final scene was not present in the dev6 sample, so it is
+not evidence of a regression by itself.
+
+Dev8 retains the dev6 D24 path, dev7 worker and PSQ optimizations and
+the original synchronization/segmentation policy. Starlet now:
+- Interns identical immutable matrix/shared/post uniform data within
+  the same segment. A bounded two-way 256-set cache indexes candidates
+  using sampled fingerprints; a full byte comparison, size, declared
+  range and segment generation must match before reuse. No cross-segment
+  offsets, shader changes, or GPU state approximations.
+- Extends original adjacent record coalescing to equal immutable state
+  snapshots (same raster snapshot, texture plan, TEV values, expansion).
+  Program, topology, index adjacency, geometry, texture/sampler bindings,
+  uniform blocks and latches must match just as before. No reordering;
+  no new merges for two-pass constant alpha.
+- Avoids zero-sized ordinary vertex/index buffer uploads in resident-only
+  segments, but preserves all dynamic split geometry and uniform uploads.
+- Logs GX submit counts for exact uniform reuse, payload saved,
+  equivalent adjacent merges, skipped empty uploads, host GL buffer
+  upload time and draw-stage elapsed time. These are host-side timings,
+  not GPU timestamp queries.
+
+The new path is enabled normally, with `legacy-draw-submit.flag` as an
+optional isolated dev7 renderer comparison. The baseline-performance
+mode also disables it. No flag is needed for normal use. Existing
+saves, game files, shaders and translated-code cache are untouched.
+Synthetic tests cover sampled-fingerprint collisions, exact range checks,
+segment reset, vector reallocations, A/B/A matrix bytes and actual UBO
+upload reduction, resident geometry and original synchronization probes.
+Actual performance and visual correctness on the R36S still need a
+same-scene handheld run. No resolution decrease or new frameskip.
