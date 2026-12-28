@@ -6,6 +6,8 @@ on:
       - '.github/workflows/arm64.yml'
       - 'upstream.lock'
       - 'tools/**'
+      - 'src/**'
+      - 'CMakeLists.txt'
       - 'launcher/**'
 jobs:
   build:
@@ -24,16 +26,32 @@ jobs:
         run: |
           sed -i '/^#include <cstdlib>/i #include <algorithm>' upstream/runtime/src/dsp.cpp
           git -C upstream diff -- runtime/src/dsp.cpp
+      - name: Add Start Select exit
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("upstream/frontend/src/frontend.cpp")
+          s=p.read_text()
+          anchor="        const auto pad = starlet::host::to_gamecube(controllers->state(0), layout);"
+          assert s.count(anchor)==1
+          s=s.replace(anchor, """        const auto raw = controllers->state(0);
+                  using starlet::host::Input;
+                  using starlet::host::bit;
+                  const auto combo = bit(Input::start) | bit(Input::back);
+                  if ((raw.buttons & combo) == combo) starlet::host::request_quit();
+                  const auto pad = starlet::host::to_gamecube(raw, layout);""")
+          p.write_text(s)
+          PY
       - name: Build and test
         run: |
-          cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
           cmake --build build --parallel 2
           ctest --test-dir build --output-on-failure
           python3 -m py_compile tools/inspect_iso.py
       - name: Package diagnostic
         run: |
           mkdir -p dist/pocket-native-gc/bin
-          cp build/gcbe build/gc-headless-gcbe dist/pocket-native-gc/bin/
+          cp build/upstream/gcbe build/upstream/gc-headless-gcbe build/pocket-native-gc dist/pocket-native-gc/bin/
           cp launcher/*.sh dist/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock dist/pocket-native-gc/
@@ -41,5 +59,5 @@ jobs:
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.1-arm64
+          name: Pocket-Native-GC-v0.0.2-arm64
           path: dist/
