@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.4 GX Frame Recovery"
+echo "Pocket Native GC v0.0.5 GX FIFO Recovery"
 uname -a
 cat /etc/os-release
 free -m
@@ -22,7 +22,9 @@ if [ ! -f headless.flag ]; then
   ldd bin/pocket-native-gc
   export GCRT_VERBOSE=1
   unset PNGC_ASYNC_SHADERS PNGC_DISPLAY_PROBE PNGC_XFB_PROBE PNGC_XFB_RAM PNGC_FORCE_PRESENT
-  unset GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
+  unset PNGC_LEGACY_FIFO PNGC_FIFO_PROBE GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
+  [ ! -f legacy-fifo.flag ] || export PNGC_LEGACY_FIFO=1
+  [ ! -f fifo-probe.flag ] || export PNGC_DISPLAY_PROBE=1 PNGC_FIFO_PROBE=1
   [ ! -f force-present.flag ] || export PNGC_FORCE_PRESENT=1
   [ ! -f xfb-ram.flag ] || export PNGC_XFB_RAM=1
   [ ! -f gx-inline.flag ] || export GCRT_GX_INLINE=1

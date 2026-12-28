@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.4 — GX Frame Recovery
+# Pocket Native GC v0.0.5 — GX FIFO Recovery
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -35,12 +35,42 @@ texture. It automatically runs GX on the guest thread to prevent concurrent
 guest writes during a synchronous readback. This is a **diagnostic**, not a
 software renderer; readbacks and forced presentation can reduce performance.
 
+## v0.0.5 changes
+
+On the v0.0.4 handheld run the drawable was 640x480, GLES clear/readback
+passed, and 7,867,456 CPU FIFO bytes were gathered. 7,726,176 were
+recorded while unlinked; only one draw and two display copies reached the
+backend. The CP control was 0x0001 (read enabled, link disabled), with
+empty backend queues. This is evidence for investigating split FIFOs,
+not proof that every unlinked byte should be submitted: display lists
+and other CPU-side recordings must remain in RAM until referenced.
+
+The public upstream revision fbe643b used as a reference also gates
+the direct gather-to-backend path on CP read + link enable; its
+package-specific changes are unknown. We retain the current pin.
+
+The default recovery consumes the CP's **programmed** RAM ring when
+read is enabled and link is disabled. It checks ring bounds, 32-byte
+alignment, RAM range and distance/pointer consistency, wraps at the
+end, advances the read pointer and subtracts consumed bytes. The linked
+fast path remains unchanged. It drains outstanding work before active
+CP control changes and reports transitions, ring registers, recovered
+bytes and rejected distances. Invalid states are not guessed or replayed.
+No CP interrupts are fabricated. PE event handling is unchanged.
+This is an experimental incremental model, not full CP cycle emulation.
+
+The synthetic probe uses only invented bytes and verifies disabled read,
+wrap, no duplicate, invalid distance, unlinked recording and a linked
+burst. The existing GLES/XFB smoke test remains. The existing shader
+cache is preserved; no shader lists or game-specific native hooks from
+other ports are copied.
+
 ## Install / retest
 
 Extract the ARM64 artifact into the existing ports directory. Keep your own
 `Resident Evil Zero Disc1.iso`, saves and cache in `pocket-native-gc`.
 Replace launcher and binaries. Remove `headless.flag`, `profile.flag` and
-other comparison flags for the first v0.0.4 default run. Launch from Ports,
+other comparison flags for the first v0.0.5 default run. Launch from Ports,
 allow the 120-second diagnostic to finish, then send `logs/runtime.log`.
 The captures are stored locally in a new subdirectory of `logs/captures`.
 A 300-second external watchdog covers stalls before retraces.
@@ -50,6 +80,8 @@ before the next comparison.
 
 | Flag | Mode |
 | --- | --- |
+| legacy-fifo.flag | Disable split FIFO recovery for a v0.0.4-style comparison. |
+| fifo-probe.flag | Synthetic FIFO test without guest boot. |
 | force-present.flag | Force a presentation every 2 fields instead of every 60. |
 | xfb-ram.flag | Synchronous YUYV display-copy readback and RAM presentation (GX inline, force every 2 fields). |
 | gx-inline.flag | GX decoding on the guest thread. |
@@ -68,7 +100,7 @@ START+SELECT still requests a clean exit. Keep game files local.
 
 ## Validation
 
-CI builds ARM64, runs upstream CTest and a synthetic SDL/GLES test under
+CI builds ARM64, runs upstream CTest, a synthetic FIFO test and a synthetic SDL/GLES test under
 Xvfb/Mesa: initial clear/readback, GPU EFB-to-RAM copy, duplicate presentation
 suppression, forced upload after a RAM change and pixel readback. No disc is
 required in CI. Actual Wayland, LibMali/Panfrost, audio, controls, guest
