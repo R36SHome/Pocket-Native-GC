@@ -136,9 +136,33 @@ edit(star / "src/gx/gles/direct.cpp", [
     result.dev8_draw_ns = impl_->dev8_draw_ns.load(std::memory_order_relaxed);"""),
 ])
 edit(root / "frontend/src/frontend.cpp", [
+    ("// Synthetic GPU depth test: compare real packed values with the original",
+     """bool dev8_submission_enabled() {
+    return !std::getenv("PNGC_BASELINE_PERF") && !std::getenv("PNGC_LEGACY_DRAW_SUBMIT");
+}
+void log_dev8_submission(bool enabled) {
+    log("Dev8: GX draw submission=%s\\n", enabled ? "exact uniform reuse, adjacent state merge, resident upload skip" : "legacy");
+}
+// Synthetic GPU depth test: compare real packed values with the original"""),
+    ("""void adaptive_depth_probe() {
+    sg::GlesLimits limits;""", """void adaptive_depth_probe() {
+    sg::GlesLimits limits;
+    limits.direct.optimize_submission = dev8_submission_enabled();"""),
+    ("""void xfb_probe(int w, int h) {
+    sg::GlesLimits limits;""", """void xfb_probe(int w, int h) {
+    sg::GlesLimits limits;
+    limits.direct.optimize_submission = dev8_submission_enabled();"""),
+    ("""    if (std::getenv("PNGC_DISPLAY_PROBE")) {
+        if (std::getenv("PNGC_MENU_PROBE")) {""", """    if (std::getenv("PNGC_DISPLAY_PROBE")) {
+        log_dev8_submission(dev8_submission_enabled());
+        if (std::getenv("PNGC_MENU_PROBE")) {"""),
+    ("""            sg::GlesLimits probe_limits;
+            probe_limits.direct.program_cache = cache;""", """            sg::GlesLimits probe_limits;
+            probe_limits.direct.optimize_submission = dev8_submission_enabled();
+            probe_limits.direct.program_cache = cache;"""),
     ("""    log("GL pipeline: early_segment_records=%zu (0=original segmentation)\\n", limits.early_segment_records);""",
-     """    limits.direct.optimize_submission = !baseline_perf && !std::getenv("PNGC_LEGACY_DRAW_SUBMIT");
-    log("Dev8: GX draw submission=%s\\n", limits.direct.optimize_submission ? "exact uniform reuse, adjacent state merge, resident upload skip" : "legacy");
+     """    limits.direct.optimize_submission = dev8_submission_enabled();
+    log_dev8_submission(limits.direct.optimize_submission);
     log("GL pipeline: early_segment_records=%zu (0=original segmentation)\\n", limits.early_segment_records);"""),
     ("""            log("Shaders cache: hits=%llu misses=%llu stored=%llu rejected=%llu store_failures=%llu\\n",""",
      """            log("GX submit: uniform_reuses=%llu payload_saved_kb=%.1f equivalent_merges=%llu empty_uploads_skipped=%llu upload_ms=%.3f draw_ms=%.3f (host GL thread)\\n",
