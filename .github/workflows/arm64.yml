@@ -1,0 +1,41 @@
+name: Pocket Native GC ARM64
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/arm64.yml'
+      - 'upstream.lock'
+      - 'tools/**'
+      - 'launcher/**'
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld libsdl2-dev libgles2-mesa-dev libegl1-mesa-dev libzstd-dev
+      - name: Fetch pinned upstream
+        run: |
+          git clone https://github.com/Producdevity/gekko-recomp.git upstream
+          git -C upstream checkout "$(cat upstream.lock)"
+          git -C upstream submodule update --init --recursive
+          git -C upstream submodule status --recursive
+      - name: Build and test
+        run: |
+          cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure
+          python3 -m py_compile tools/inspect_iso.py
+      - name: Package diagnostic
+        run: |
+          mkdir -p dist/pocket-native-gc/bin
+          cp build/gcbe build/gc-headless-gcbe dist/pocket-native-gc/bin/
+          cp launcher/*.sh dist/
+          cp upstream/LICENSE dist/pocket-native-gc/LICENSE
+          cp upstream.lock dist/pocket-native-gc/
+          file dist/pocket-native-gc/bin/*
+          ldd dist/pocket-native-gc/bin/gc-headless-gcbe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pocket-Native-GC-v0.0.1-arm64
+          path: dist/
