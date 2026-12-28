@@ -63,9 +63,14 @@ jobs:
           git -C upstream/third_party/starlet apply ../../../patches/0008-starlet-startup-prebuild.patch
           git -C upstream diff --check
           git -C upstream/third_party/starlet diff --check
+      - name: Apply v0.0.9 performance lab patch
+        run: |
+          git -C upstream apply --check ../patches/0009-performance-lab.patch
+          git -C upstream apply ../patches/0009-performance-lab.patch
+          git -C upstream diff --check
       - name: Build and test
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS=-mtune=cortex-a35 -DCMAKE_CXX_FLAGS=-mtune=cortex-a35 -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
           cmake --build build --parallel 2
           ctest --test-dir build --output-on-failure
           python3 -m py_compile tools/inspect_iso.py
@@ -87,19 +92,29 @@ jobs:
           SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 PNGC_DISPLAY_PROBE=1 PNGC_FIFO_PROBE=1 PNGC_BASELINE_PERF=1 \
             xvfb-run -a timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/baseline.log
           grep -F 'GX FIFO probe: PASS' /tmp/pngc-probe/baseline.log
+      - name: Half-resolution EFB smoke test
+        run: |
+          set -o pipefail
+          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1 PNGC_HALF_EFB=1 \
+            xvfb-run -a -s '-screen 0 800x600x24' timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/half.log
+          grep -F 'XFB probe: half internal EFB' /tmp/pngc-probe/half.log
+          grep -F 'XFB probe: PASS' /tmp/pngc-probe/half.log
+          bash -n launcher/hardware.sh
+          bash -n 'launcher/Pocket Native GC.sh'
       - name: Package diagnostic
         run: |
           mkdir -p dist/pocket-native-gc/bin
           cp build/upstream/gcbe build/upstream/gc-headless-gcbe build/pocket-native-gc dist/pocket-native-gc/bin/
-          cp launcher/*.sh dist/
+          cp "launcher/Pocket Native GC.sh" dist/
+          cp launcher/hardware.sh dist/pocket-native-gc/bin/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.8 Performance Optimization\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.9 Cortex-A35 Performance Lab\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.8-arm64
+          name: Pocket-Native-GC-v0.0.9-arm64
           path: dist/
 

@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.8 — Performance Optimization
+# Pocket Native GC v0.0.9 — Cortex-A35 Performance Lab
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -147,12 +147,42 @@ test checks CP configuration is side-effect free but status still
 synchronizes, and startup builder shutdown. CI does not measure real
 Mali performance or promise 30 FPS.
 
+## v0.0.9 changes
+
+The v0.0.8 handheld run remained near 14–16 FPS in heavy scenes
+(35.8–45.7 ms guest CPU and ~21 ms each GX/GL per frame).
+59 known shader programs were cached at boot; 21 newly encountered
+shaders caused a 4.466-second stall later. The data does not establish
+a meaningful FPS improvement. The runtime and GL command load need
+separate measurement from internal pixel fill.
+
+- Tune compiled C/C++ runtime and libraries for Cortex-A35 with
+  -mtune=cortex-a35; do not change the target ISA or guest translation.
+- Keep full EFB resolution by default. Optional half-efb.flag selects
+  Starlet's existing half-size internal EFB in fast shading, preserving
+  native coordinate/copy sizes and the 640x480 output. This can reduce
+  image quality or affect EFB readbacks and is strictly a comparison.
+- Record CPU/GPU governors, current/minimum/maximum clocks and thermal
+  sensors in logs/hardware.log at start, every 5 seconds and on exit.
+- Optional stock-performance.flag selects only system-advertised
+  performance governors for writable CPU/GPU paths and restores their
+  previous values on normal exit or handled signals. No sudo, no
+  frequency limit changes, no thermal overrides. A hard power loss or
+  SIGKILL cannot execute cleanup. Monitor temperature; opt-in only.
+- Optional profile-gameplay.flag samples the guest after 90 seconds
+  (override with integer seconds in profile-start.txt), with the
+  existing bounded sampler. Let the time-limited run end for the report.
+
+CI builds the tuned ARM64 binaries, runs existing synthetic tests and
+checks the half EFB synthetic XFB path. It does not establish a
+performance gain on the actual R36S.
+
 ## Install / retest
 
 Extract the ARM64 artifact into the existing ports directory. Keep your own
 `Resident Evil Zero Disc1.iso`, saves and cache in `pocket-native-gc`.
 Replace launcher and binaries. Remove `headless.flag`, `profile.flag` and
-other comparison flags for the first v0.0.8 default run. Launch from Ports,
+other comparison flags for the first v0.0.9 default run. Launch from Ports,
 allow the 240-second diagnostic to finish, then send `logs/runtime.log`.
 The captures are stored locally in a new subdirectory of `logs/captures`.
 A 600-second external watchdog covers stalls before retraces.
@@ -162,6 +192,9 @@ before the next comparison.
 
 | Flag | Mode |
 | --- | --- |
+| half-efb.flag | Optional lower internal EFB resolution, same output resolution. |
+| stock-performance.flag | Opt-in stock governor comparison; restored on exit. |
+| profile-gameplay.flag | Collect a guest profile starting at 90 seconds. |
 | baseline-perf.flag | Restore v0.0.7 synchronization, startup and diagnostic cadence for A/B. |
 | no-shader-prebuild.flag | Skip startup shader preparation only. |
 | capture.flag | Capture every 600 fields rather than 1800. |

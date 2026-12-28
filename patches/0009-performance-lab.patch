@@ -1,0 +1,24 @@
+--- a/frontend/src/frontend.cpp
++++ b/frontend/src/frontend.cpp
+@@ -388,6 +388,11 @@
+ void xfb_probe(int w, int h) {
+     sg::GlesLimits limits;
+     limits.xfb_ram = true;
++    if (std::getenv("PNGC_HALF_EFB")) {
++        limits.render_divisor = 2;
++        limits.direct.shading = sg::DirectShading::fast;
++        log("XFB probe: half internal EFB\n");
++    }
+     limits.direct.background_programs = false;
+     sg::GlesRenderer probe(limits);
+     probe.program_builder();
+@@ -985,6 +990,9 @@
+     limits.efb.height = game.efb_height;
+     if (game.queued_tasks) limits.queued_tasks = game.queued_tasks;
+     limits.direct.shading = std::getenv("GCRT_SHADING_EXACT") ? sg::DirectShading::exact : sg::DirectShading::fast;
++    if (std::getenv("PNGC_HALF_EFB") && limits.direct.shading == sg::DirectShading::fast)
++        limits.render_divisor = 2;
++    log("Render scale: EFB divisor=%d; output drawable unchanged\n", limits.render_divisor);
+     // Recompiled code writes guest RAM without telling the renderer.
+     limits.direct.stamp_resident_copies = true;
+     // Token handlers test single pixels (Sunshine: Mario's visibility marker, the sun's depth).

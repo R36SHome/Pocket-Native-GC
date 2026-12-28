@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.8 Performance Optimization"
+echo "Pocket Native GC v0.0.9 Cortex-A35 Performance Lab"
 uname -a
 cat /etc/os-release
 free -m
@@ -22,7 +22,8 @@ if [ ! -f headless.flag ]; then
   ldd bin/pocket-native-gc
   export GCRT_VERBOSE=1
   unset PNGC_ASYNC_SHADERS PNGC_DISPLAY_PROBE PNGC_XFB_PROBE PNGC_XFB_RAM PNGC_FORCE_PRESENT
-  unset PNGC_BASELINE_PERF PNGC_NO_SHADER_PREBUILD PNGC_PREBUILD_PROBE PNGC_NO_LINK_REPLAY PNGC_LEGACY_FIFO PNGC_FIFO_PROBE GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
+  unset PNGC_HALF_EFB PNGC_BASELINE_PERF PNGC_NO_SHADER_PREBUILD PNGC_PREBUILD_PROBE PNGC_NO_LINK_REPLAY PNGC_LEGACY_FIFO PNGC_FIFO_PROBE GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
+  [ ! -f half-efb.flag ] || export PNGC_HALF_EFB=1
   [ ! -f baseline-perf.flag ] || export PNGC_BASELINE_PERF=1
   [ ! -f no-shader-prebuild.flag ] || export PNGC_NO_SHADER_PREBUILD=1
   [ ! -f no-link-replay.flag ] || export PNGC_NO_LINK_REPLAY=1
@@ -40,9 +41,24 @@ if [ ! -f headless.flag ]; then
   [ ! -f baseline-perf.flag ] && [ ! -f capture.flag ] || capture_every=600
   args=(--seconds 240 --capture "$captures" --capture-every "$capture_every")
   [ ! -f profile.flag ] || args+=(--profile-from 5)
+  if [ -f profile-gameplay.flag ]; then
+    profile_start=90
+    if [ -r profile-start.txt ]; then
+      IFS= read -r candidate < profile-start.txt
+      [[ "$candidate" =~ ^[0-9]{1,3}$ ]] && (( 10#$candidate < 240 )) && profile_start="$candidate"
+    fi
+    args+=(--profile-from "$profile_start")
+  fi
   [ ! -f windowed.flag ] || args+=(--windowed)
   [ ! -f display-probe.flag ] || export PNGC_DISPLAY_PROBE=1
   [ ! -f xfb-probe.flag ] || export PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1
+  if [ -r bin/hardware.sh ]; then
+    source bin/hardware.sh
+    trap hardware_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    hardware_start
+  fi
   # External watchdog also covers a stall before VI retraces begin.
   timeout -k 5 600 bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" "${args[@]}"
   rc=$?
