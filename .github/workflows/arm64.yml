@@ -6,6 +6,7 @@ on:
       - '.github/workflows/arm64.yml'
       - 'upstream.lock'
       - 'tools/**'
+      - 'patches/**'
       - 'src/**'
       - 'CMakeLists.txt'
       - 'launcher/**'
@@ -15,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld libsdl2-dev libgles2-mesa-dev libegl1-mesa-dev libzstd-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld libsdl2-dev libgles2-mesa-dev libegl1-mesa-dev libzstd-dev xvfb xauth libgl1-mesa-dri
       - name: Fetch pinned upstream
         run: |
           git clone https://github.com/Producdevity/gekko-recomp.git upstream
@@ -26,38 +27,38 @@ jobs:
         run: |
           sed -i '/^#include <cstdlib>/i #include <algorithm>' upstream/runtime/src/dsp.cpp
           git -C upstream diff -- runtime/src/dsp.cpp
-      - name: Add Start Select exit
+      - name: Apply v0.0.3 frontend compatibility patch
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("upstream/frontend/src/frontend.cpp")
-          s=p.read_text()
-          anchor="        const auto pad = starlet::host::to_gamecube(controllers->state(0), layout);"
-          assert s.count(anchor)==1
-          s=s.replace(anchor, """        const auto raw = controllers->state(0);
-                  using starlet::host::Input;
-                  using starlet::host::bit;
-                  const auto combo = bit(Input::start) | bit(Input::back);
-                  if ((raw.buttons & combo) == combo) starlet::host::request_quit();
-                  const auto pad = starlet::host::to_gamecube(raw, layout);""")
-          p.write_text(s)
-          PY
+          git -C upstream apply --check ../patches/0001-black-screen-diagnostics.patch
+          git -C upstream apply ../patches/0001-black-screen-diagnostics.patch
+          git -C upstream diff --check
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
           cmake --build build --parallel 2
           ctest --test-dir build --output-on-failure
           python3 -m py_compile tools/inspect_iso.py
+      - name: Display smoke test (CI only, no guest or real R36S)
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/pngc-probe
+          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 \
+            xvfb-run -a -s '-screen 0 800x600x24' timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/display.log
+          grep -F 'Display: 800x600' /tmp/pngc-probe/display.log
+          grep -F 'Display: probe completed (no guest boot)' /tmp/pngc-probe/display.log
       - name: Package diagnostic
         run: |
           mkdir -p dist/pocket-native-gc/bin
           cp build/upstream/gcbe build/upstream/gc-headless-gcbe build/pocket-native-gc dist/pocket-native-gc/bin/
           cp launcher/*.sh dist/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
-          cp upstream.lock dist/pocket-native-gc/
+          cp upstream.lock README.md dist/pocket-native-gc/
+          printf "v0.0.3 Black Screen Fix\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
+          ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.2-arm64
+          name: Pocket-Native-GC-v0.0.3-arm64
           path: dist/
+

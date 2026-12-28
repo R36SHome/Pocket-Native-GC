@@ -1,24 +1,34 @@
 #!/bin/bash
-# Graphics diagnostic; create headless.flag to use the previous diagnostic.
+# Experimental graphics diagnostic; headless.flag selects the previous mode.
 ROOT="$(cd "$(dirname "$0")" && pwd)/pocket-native-gc"
 cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
+echo "Pocket Native GC v0.0.3 Black Screen Fix"
 uname -a
 cat /etc/os-release
 free -m
 ls -l /dev/dri /dev/mali0
 if [ -d /sys/module/panfrost ]; then echo panfrost; elif [ -e /dev/mali0 ]; then echo libmali; fi
+printf 'Wayland=%s DISPLAY_WIDTH=%s DISPLAY_HEIGHT=%s SDL_AUDIODRIVER=%s\n' "${WAYLAND_DISPLAY:-unset}" "${DISPLAY_WIDTH:-unset}" "${DISPLAY_HEIGHT:-unset}" "${SDL_AUDIODRIVER:-unset}"
 unset SDL_VIDEODRIVER
 ISO="$ROOT/Resident Evil Zero Disc1.iso"
 [ -f "$ISO" ] || { echo "ISO missing: $ISO"; exit 1; }
 chmod +x bin/gcbe bin/gc-headless-gcbe bin/pocket-native-gc
 if [ ! -f headless.flag ]; then
   mkdir -p saves cache logs/captures
+  captures="$(mktemp -d "$ROOT/logs/captures/run-XXXXXX")" || exit 1
   ldd bin/pocket-native-gc
   export GCRT_VERBOSE=1
-  bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" --seconds 120 --capture "$ROOT/logs/captures" --capture-every 600
+  unset PNGC_ASYNC_SHADERS PNGC_DISPLAY_PROBE
+  [ ! -f async-shaders.flag ] || export PNGC_ASYNC_SHADERS=1
+  args=(--seconds 120 --capture "$captures" --capture-every 600)
+  [ ! -f profile.flag ] || args+=(--profile-from 5)
+  [ ! -f windowed.flag ] || args+=(--windowed)
+  [ ! -f display-probe.flag ] || export PNGC_DISPLAY_PROBE=1
+  # External watchdog also covers a stall before VI retraces begin.
+  timeout -k 5 300 bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" "${args[@]}"
   rc=$?
   echo "Graphics exit: $rc"
   exit "$rc"

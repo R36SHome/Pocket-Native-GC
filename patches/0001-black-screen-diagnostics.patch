@@ -1,0 +1,289 @@
+--- a/frontend/src/frontend.cpp
++++ b/frontend/src/frontend.cpp
+@@ -241,7 +241,7 @@
+     if (starlet::host::quit_requested()) starlet::host::exit_now(0);
+ }
+ 
+-void write_ppm(const std::string& path, const std::vector<std::uint8_t>& rgba, int width, int height);
++bool write_ppm(const std::string& path, const std::vector<std::uint8_t>& rgba, int width, int height);
+ 
+ class StarletRenderer final : public GxRenderer {
+ public:
+@@ -358,6 +358,17 @@
+     GxBackend* inner_;
+ };
+ 
++// The compositor may initially report a 1x1 Wayland surface.
++int display_dimension(const char* name) {
++    const char* value = std::getenv(name);
++    if (!value || !*value) return 0;
++    char* end = nullptr;
++    const long n = std::strtol(value, &end, 10);
++    return *end == '\0' && n >= 16 && n <= 8192 ? int(n) : 0;
++}
++
++bool usable_drawable(int w, int h) { return w >= 16 && h >= 16; }
++
+ struct Display {
+     SDL_Window* window = nullptr;
+     SDL_GLContext gl = nullptr;
+@@ -367,12 +378,68 @@
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+-        Uint32 flags = SDL_WINDOW_OPENGL | (windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+-        window = SDL_CreateWindow(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, windowed ? 640 : 0,
+-                                  windowed ? 480 : 0, flags);
++        int w = display_dimension("DISPLAY_WIDTH"), h = display_dimension("DISPLAY_HEIGHT");
++        const char* source = "DISPLAY_WIDTH/HEIGHT";
++        if (!w || !h) {
++            SDL_DisplayMode mode{};
++            if (SDL_GetDesktopDisplayMode(0, &mode) != 0 || !usable_drawable(mode.w, mode.h))
++                fatal("Display: no valid dimensions from environment or SDL: %s", SDL_GetError());
++            w = mode.w; h = mode.h;
++            source = "SDL desktop mode";
++        }
++        log("Display: SDL video=%s; requested %dx%d (%s)\n", SDL_GetCurrentVideoDriver(), w, h, source);
++        const Uint32 flags = SDL_WINDOW_OPENGL | (windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
++        window = SDL_CreateWindow(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, flags);
+         if (window) gl = SDL_GL_CreateContext(window);
+         if (!gl) fatal("cannot create an OpenGL ES 3.1 context: %s", SDL_GetError());
+         if (SDL_GL_SetSwapInterval(1) != 0) log("Display: no vsync (%s)\n", SDL_GetError());
++
++        auto settle = [&] {
++            for (int attempt = 0; attempt < 100; ++attempt) {
++                poll_quit();
++                int dw = 0, dh = 0;
++                SDL_GL_GetDrawableSize(window, &dw, &dh);
++                if (usable_drawable(dw, dh)) return true;
++                if (attempt == 0) {
++                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++                    glClearColor(0, 0, 0, 1);
++                    glClear(GL_COLOR_BUFFER_BIT);
++                    SDL_GL_SwapWindow(window);
++                }
++                SDL_Delay(20);
++            }
++            return false;
++        };
++        bool ready = settle();
++        if (!ready && !windowed) {
++            log("Display: fullscreen drawable invalid; trying explicit borderless window\n");
++            if (SDL_SetWindowFullscreen(window, 0) != 0)
++                log("Display: leaving fullscreen failed: %s\n", SDL_GetError());
++            SDL_SetWindowBordered(window, SDL_FALSE);
++            SDL_SetWindowSize(window, w, h);
++            ready = settle();
++        }
++        if (!ready) fatal("Display: drawable still invalid after configure; aborting before guest boot");
++
++        int ww = 0, wh = 0, dw = 0, dh = 0;
++        SDL_GetWindowSize(window, &ww, &wh);
++        SDL_GL_GetDrawableSize(window, &dw, &dh);
++        log("Display: window=%dx%d drawable=%dx%d flags=0x%x\n", ww, wh, dw, dh, unsigned(SDL_GetWindowFlags(window)));
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glViewport(0, 0, dw, dh);
++        glDisable(GL_SCISSOR_TEST);
++        glClearColor(0.1f, 0.6f, 0.2f, 1.0f);
++        glClear(GL_COLOR_BUFFER_BIT);
++        unsigned char pixel[4]{};
++        glReadPixels(dw / 2, dh / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
++        const GLenum error = glGetError();
++        log("Display: GLES clear/readback RGBA=%u,%u,%u,%u error=0x%x\n",
++            unsigned(pixel[0]), unsigned(pixel[1]), unsigned(pixel[2]), unsigned(pixel[3]), unsigned(error));
++        SDL_GL_SwapWindow(window);
++        SDL_Delay(150);
++        poll_quit();
++        if (std::getenv("PNGC_DISPLAY_PROBE") && (error != GL_NO_ERROR || pixel[1] < 100))
++            fatal("Display: GLES clear/readback probe failed");
+     }
+     // A second context, for a presentation thread; the renderer's own then runs without the window.
+     SDL_GLContext presenter() {
+@@ -531,11 +598,16 @@
+         PadState p;
+         p.connected = true;
+         open_controllers();
++        const auto raw = controllers->state(0);
++        using starlet::host::Input;
++        using starlet::host::bit;
++        const auto combo = bit(Input::start) | bit(Input::back);
++        if ((raw.buttons & combo) == combo) starlet::host::request_quit();
+ #ifdef PORT_HAS_OVERLAY
+         if (overlay::captured()) return p;
+ #endif
+         static const starlet::host::GameCubeMapping layout = mapping();
+-        const auto pad = starlet::host::to_gamecube(controllers->state(0), layout);
++        const auto pad = starlet::host::to_gamecube(raw, layout);
+         std::uint16_t b = pad.buttons;
+         p.stick_x = static_cast<std::uint8_t>(128 + pad.stick_x);
+         p.stick_y = static_cast<std::uint8_t>(128 + pad.stick_y);
+@@ -559,9 +631,9 @@
+     }
+ };
+ 
+-void write_ppm(const std::string& path, const std::vector<std::uint8_t>& rgba, int width, int height) {
++bool write_ppm(const std::string& path, const std::vector<std::uint8_t>& rgba, int width, int height) {
+     FILE* f = std::fopen(path.c_str(), "wb");
+-    if (!f) return;
++    if (!f) return false;
+     std::fprintf(f, "P6\n%d %d\n255\n", width, height);
+     std::vector<std::uint8_t> row(static_cast<std::size_t>(width) * 3);
+     for (int y = height - 1; y >= 0; --y) {   // readback rows run bottom to top
+@@ -573,7 +645,8 @@
+         }
+         std::fwrite(row.data(), 1, row.size(), f);
+     }
+-    std::fclose(f);
++    const bool ok = !std::ferror(f);
++    return std::fclose(f) == 0 && ok;
+ }
+ 
+ #ifdef GCRT_WITH_GCBE
+@@ -810,6 +883,13 @@
+     int width = 0, height = 0;
+     SDL_GL_GetDrawableSize(display.window, &width, &height);
+     log("Display: %dx%d\n", width, height);
++    if (std::getenv("PNGC_DISPLAY_PROBE")) {
++        log("Display: probe completed (no guest boot)\n");
++        SDL_GL_DeleteContext(display.gl);
++        SDL_DestroyWindow(display.window);
++        SDL_Quit();
++        return 0;
++    }
+     // Before the renderer takes the GL context to its submission thread.
+     Program program = game.program;
+ #ifdef GCRT_WITH_GCBE
+@@ -835,13 +915,17 @@
+     // Token handlers test single pixels (Sunshine: Mario's visibility marker, the sun's depth).
+     limits.direct.snapshot_scale = 1;
+     limits.direct.program_cache = cache;
++    limits.direct.background_programs = std::getenv("PNGC_ASYNC_SHADERS") != nullptr;
++    log("Shaders: %s; disk cache enabled\n", limits.direct.background_programs ? "background (comparison)" : "synchronous first-use");
+     limits.direct.program_lists = {cache + "/programs.list"};
+     if (const std::string shipped = shipped_file("programs.list"); !shipped.empty()) limits.direct.program_lists.push_back(shipped);
+     static sg::GlesRenderer renderer(limits);
+     // Read back on the GL thread, before the image is swapped out.
+     static std::mutex capture_mutex;
+     static std::string capture_path;
+-    renderer.set_swap([&display, &game] {
++    static std::atomic<std::uint64_t> swaps{0}, presents{0}, valid_xfb{0}, black_xfb{0}, invalid_extent{0}, saved_captures{0};
++    if (!capture.empty()) capture_path = capture + "/first-swap.ppm";
++    renderer.set_swap([&display, &game, capture] {
+ #ifdef PORT_HAS_OVERLAY
+         overlay::init(game.title, game.overlay_ready);   // for GCRT_GL_INLINE, where no submission thread bound the context
+         overlay::frame(display.window);
+@@ -851,22 +935,37 @@
+             std::lock_guard<std::mutex> lock(capture_mutex);
+             path.swap(capture_path);
+         }
++        if (path.empty() && !capture.empty() && swaps.load() < 3)
++            path = capture + "/early-swap-" + std::to_string(swaps.load() + 1) + ".ppm";
+         if (!path.empty()) {
+             int w = 0, h = 0;
+             SDL_GL_GetDrawableSize(display.window, &w, &h);
+-            std::vector<std::uint8_t> rgba(static_cast<std::size_t>(w) * h * 4);
+-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+-            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+-            glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+-            glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+-            glPixelStorei(GL_PACK_ALIGNMENT, 4);
+-            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+-            write_ppm(path, rgba, w, h);
++            if (usable_drawable(w, h)) {
++                std::vector<std::uint8_t> rgba(static_cast<std::size_t>(w) * h * 4);
++                glBindFramebuffer(GL_FRAMEBUFFER, 0);
++                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++                glPixelStorei(GL_PACK_ROW_LENGTH, 0);
++                glPixelStorei(GL_PACK_SKIP_ROWS, 0);
++                glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
++                glPixelStorei(GL_PACK_ALIGNMENT, 4);
++                glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
++                const GLenum error = glGetError();
++                if (error == GL_NO_ERROR) {
++                    std::uint64_t nonblack = 0;
++                    for (std::size_t i = 0; i < rgba.size(); i += 4)
++                        if (rgba[i] > 8 || rgba[i + 1] > 8 || rgba[i + 2] > 8) ++nonblack;
++                    if (write_ppm(path, rgba, w, h)) {
++                        ++saved_captures;
++                        log("Capture: %dx%d nonblack=%llu/%llu %s\n", w, h,
++                            (unsigned long long)nonblack, (unsigned long long)(rgba.size() / 4), path.c_str());
++                    } else log("Capture: could not write %s\n", path.c_str());
++                } else log("Capture: glReadPixels error=0x%x\n", unsigned(error));
++            } else log("Capture: skipped invalid drawable %dx%d\n", w, h);
+         }
+         SDL_GL_SwapWindow(display.window);
++        ++swaps;
+     });
+-    prepare_programs(renderer, display.window);
++    if (limits.direct.background_programs) prepare_programs(renderer, display.window);
+     static StarletRenderer adapter(renderer, game.efb_height);
+     if (const char* d = std::getenv("GCRT_EFB_DUMP")) adapter.efb_dump = d;
+     StarletOptions gx;
+@@ -887,7 +986,9 @@
+             renderer.start_presentation([&display, presenter] { SDL_GL_MakeCurrent(display.window, presenter); },
+                                         [&display] { SDL_GL_MakeCurrent(display.window, nullptr); });
+         renderer.start_submission([] {}, [&display, &game, gl_window, presenter] {
+-                                      SDL_GL_MakeCurrent(gl_window, display.gl);
++                                      if (SDL_GL_MakeCurrent(gl_window, display.gl) != 0)
++                                          fatal("GL submission: SDL_GL_MakeCurrent: %s", SDL_GetError());
++                                      log("GL submission: context current\n");
+ #ifdef PORT_HAS_OVERLAY
+                                       if (!presenter) overlay::init(game.title, game.overlay_ready);
+ #endif
+@@ -950,17 +1051,23 @@
+         pads.update();
+         if (game.retrace) game.retrace(field);
+         gx_flush();
+-        if (!capture.empty() && field % capture_every == 0) {
++        if (!capture.empty() && capture_every && field % capture_every == 0) {
+             char name[64];
+             std::snprintf(name, sizeof name, "/frame-%05llu.ppm", static_cast<unsigned long long>(field));
+             std::lock_guard<std::mutex> lock(capture_mutex);
+-            capture_path = capture + name;
+-            ++stats.captures;
++            if (capture_path.empty()) {
++                capture_path = capture + name;
++                ++stats.captures;
++            }
+         }
+         int dw = 0, dh = 0;
+         SDL_GL_GetDrawableSize(display.window, &dw, &dh);
+         // On the renderer's thread, after the commands queued so far.
+         gx_post([vi_xfb = xfb, dw, dh] {
++            if (!usable_drawable(dw, dh)) {
++                ++invalid_extent;
++                return;
++            }
+             std::uint64_t t = thread_cpu_ns();
+             const std::uint32_t xfb = shown_xfb(vi_xfb);
+             int w = 0, h = 0;
+@@ -968,9 +1075,11 @@
+             if (xfb_info(xfb, w, h, stride)) {
+                 sg::FramebufferView view{{phys(xfb), (static_cast<std::size_t>(h) - 1) * stride + static_cast<std::size_t>(w) * 2},
+                                          static_cast<unsigned>(w), static_cast<unsigned>(h), stride};
+-                renderer.present_framebuffer(view, dw, dh);
++                ++valid_xfb;
++                if (renderer.present_framebuffer(view, dw, dh)) ++presents;
+             } else {
+-                renderer.present_framebuffer({}, dw, dh, true);
++                ++black_xfb;
++                if (renderer.present_framebuffer({}, dw, dh, true)) ++presents;
+             }
+             gx_cpu_ns += thread_cpu_ns() - t;
+         });
+@@ -1011,6 +1120,14 @@
+                 frames / secs, (s.drawn_frames - stats.drawn) / secs, (field - stats.fields) / secs, frames ? guest_ms / frames : 0.0, frames ? gx_ms / frames : 0.0,
+                 gx_thread ? "own thread" : "guest thread", (gl - stats.gl) / 1e6 / f, frames ? idle_ms / frames : 0.0,
+                 frames ? idle_gx_ms / frames : 0.0, frames ? process_ms / frames : 0.0, static_cast<unsigned long long>(s.draws));
++            log("Video: drawable=%dx%d copies=%llu draws=%llu valid_xfb_fields=%llu black_xfb_fields=%llu presents=%llu swaps=%llu invalid_extent_fields=%llu captures=%llu\n",
++                dw, dh, (unsigned long long)s.display_copies, (unsigned long long)s.draws,
++                (unsigned long long)valid_xfb.load(), (unsigned long long)black_xfb.load(),
++                (unsigned long long)presents.load(), (unsigned long long)swaps.load(),
++                (unsigned long long)invalid_extent.load(), (unsigned long long)saved_captures.load());
++            log("CPU per second: guest=%.1fms GX=%.1fms GL=%.1fms idle=%.1fms process=%.1fms\n",
++                guest_ms / secs, gx_ms / secs, (gl - stats.gl) / 1e6 / secs, idle_ms / secs, process_ms / secs);
++            if (!frames) log("Video: no new GX display copies in %.1f s\n", secs);
+             const auto& d = r.direct;
+             const auto& o = stats.gles.direct;
+             log("gl: per frame %.0f draws (%.0f batched, %.0f culled) in %.0f GL draw calls, %.1f segments, %.0f KB vertices, %.0f uniform blocks, "
