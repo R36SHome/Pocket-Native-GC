@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.10 Performance Control Center"
+echo "Pocket Native GC v0.0.10a Performance Control Center — Unlimited Play"
 uname -a
 cat /etc/os-release
 free -m
@@ -50,8 +50,12 @@ if [ ! -f headless.flag ]; then
   [ ! -f async-shaders.flag ] || export PNGC_ASYNC_SHADERS=1
   capture_every=1800
   [ ! -f baseline-perf.flag ] && [ ! -f capture.flag ] || capture_every=600
-  args=(--seconds 240 --capture "$captures" --capture-every "$capture_every")
-  [ ! -f profile.flag ] || args+=(--profile-from 5)
+  args=(--capture "$captures" --capture-every "$capture_every")
+  timed_profile=0
+  if [ -f profile.flag ]; then
+    args+=(--profile-from 5)
+    timed_profile=1
+  fi
   if [ -n "${PNGC_MENU_PROFILE:-}" ]; then
     profile_start=90
     if [ -r profile-start.txt ]; then
@@ -59,6 +63,7 @@ if [ ! -f headless.flag ]; then
       [[ "$candidate" =~ ^[0-9]{1,3}$ ]] && (( 10#$candidate < 240 )) && profile_start="$candidate"
     fi
     args+=(--profile-from "$profile_start")
+    timed_profile=1
   fi
   [ ! -f windowed.flag ] || args+=(--windowed)
   [ ! -f display-probe.flag ] || export PNGC_DISPLAY_PROBE=1
@@ -70,9 +75,16 @@ if [ ! -f headless.flag ]; then
     trap 'exit 143' TERM
     hardware_start
   fi
-  # External watchdog also covers a stall before VI retraces begin.
-  timeout -k 5 600 bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" "${args[@]}"
-  rc=$?
+  # Normal gameplay is unlimited; only explicitly requested timed profiles stop.
+  if [ "$timed_profile" -eq 1 ]; then
+    echo "Gameplay timer: diagnostic profile only (240 seconds; watchdog 600 seconds)"
+    timeout -k 5 600 bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" --seconds 240 "${args[@]}"
+    rc=$?
+  else
+    echo "Gameplay timer: disabled (unlimited)"
+    bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" "${args[@]}"
+    rc=$?
+  fi
   echo "Graphics exit: $rc"
   exit "$rc"
 fi

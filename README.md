@@ -264,3 +264,15 @@ Suggested R36S test: delete half-efb.flag if present, preserve cache, launch
 without performance.cfg for default 100%; compare OFF, 1, 2 and AUTO at the same
 location for 20–30 seconds each. Return runtime.log and hardware.log; report
 actual game speed, visible flicker/texture corruption and audio/input response.
+
+## v0.0.10a — Unlimited Play
+Normal graphics gameplay no longer receives `--seconds 240` and no longer
+runs under the external 600-second watchdog. Exit manually with START+SELECT;
+saves, cache, menu and hardware monitoring are unchanged. Explicit timed
+profiling (PROFILE ON NEXT in the menu or the legacy profile flags) still
+uses 240 seconds plus the 600-second watchdog to produce a report.
+Disable PROFILE and reopen the port to go back to unlimited gameplay.
+The headless and synthetic diagnostic probes remain bounded or self-terminating
+as before. Normal gameplay no longer automatically recovers from a hard hang.
+Launcher-only change, unchanged compiled runtime source; CI covers normal
+launch and opt-in diagnostic timer using a mocked executable (no game files).

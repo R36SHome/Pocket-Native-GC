@@ -112,6 +112,8 @@ jobs:
           SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 PNGC_MENU_PROBE=1 \
             xvfb-run -a -s '-screen 0 800x600x24' timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/menu.log
           grep -F 'Performance menu probe: PASS' /tmp/pngc-probe/menu.log
+      - name: Verify unlimited gameplay and opt-in profile timer
+        run: bash tools/test_launcher_timer.sh
       - name: Package diagnostic
         run: |
           mkdir -p dist/pocket-native-gc/bin
@@ -120,12 +122,12 @@ jobs:
           cp launcher/hardware.sh dist/pocket-native-gc/bin/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.10 Performance Control Center\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.10a Performance Control Center - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.10-arm64
+          name: Pocket-Native-GC-v0.0.10a-arm64
           path: dist/
 
