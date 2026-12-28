@@ -206,7 +206,7 @@
      for (std::size_t i = trace_next > 64 ? trace_next - 64 : 0; i < trace_next; ++i) {
 --- a/runtime/include/gcrt/gx.hpp
 +++ b/runtime/include/gcrt/gx.hpp
-@@ -49,6 +49,8 @@
+@@ -49,5 +49,7 @@
  // Call before host DMA (disc, ARAM, audio, EXI) reads or writes guest RAM.
  void gx_before_dma(std::uint32_t physical, std::uint32_t size, bool write);
  void gx_trace_dump();
@@ -214,4 +214,3 @@
 +void gx_log_diagnostics();
  
  } // namespace gcrt
- 
