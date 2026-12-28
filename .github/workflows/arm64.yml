@@ -32,19 +32,28 @@ jobs:
           git -C upstream apply --check ../patches/0001-black-screen-diagnostics.patch
           git -C upstream apply ../patches/0001-black-screen-diagnostics.patch
           git -C upstream diff --check
+      - name: Apply v0.0.4 GX and Starlet compatibility patches
+        run: |
+          git -C upstream apply --check ../patches/0002-gx-xfb-diagnostics.patch
+          git -C upstream apply ../patches/0002-gx-xfb-diagnostics.patch
+          git -C upstream/third_party/starlet apply --check ../../../patches/0003-starlet-xfb-recovery.patch
+          git -C upstream/third_party/starlet apply ../../../patches/0003-starlet-xfb-recovery.patch
+          git -C upstream diff --check
+          git -C upstream/third_party/starlet diff --check
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
           cmake --build build --parallel 2
           ctest --test-dir build --output-on-failure
           python3 -m py_compile tools/inspect_iso.py
-      - name: Display smoke test (CI only, no guest or real R36S)
+      - name: Display and synthetic XFB smoke test (CI only, no guest or real R36S)
         run: |
           set -o pipefail
           mkdir -p /tmp/pngc-probe
-          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 \
+          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1 \
             xvfb-run -a -s '-screen 0 800x600x24' timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/display.log
           grep -F 'Display: 800x600' /tmp/pngc-probe/display.log
+          grep -F 'XFB probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'Display: probe completed (no guest boot)' /tmp/pngc-probe/display.log
       - name: Package diagnostic
         run: |
@@ -53,12 +62,12 @@ jobs:
           cp launcher/*.sh dist/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.3 Black Screen Fix\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.4 GX Frame Recovery\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.3-arm64
+          name: Pocket-Native-GC-v0.0.4-arm64
           path: dist/
 

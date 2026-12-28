@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.3 Black Screen Fix"
+echo "Pocket Native GC v0.0.4 GX Frame Recovery"
 uname -a
 cat /etc/os-release
 free -m
@@ -21,12 +21,21 @@ if [ ! -f headless.flag ]; then
   captures="$(mktemp -d "$ROOT/logs/captures/run-XXXXXX")" || exit 1
   ldd bin/pocket-native-gc
   export GCRT_VERBOSE=1
-  unset PNGC_ASYNC_SHADERS PNGC_DISPLAY_PROBE
+  unset PNGC_ASYNC_SHADERS PNGC_DISPLAY_PROBE PNGC_XFB_PROBE PNGC_XFB_RAM PNGC_FORCE_PRESENT
+  unset GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
+  [ ! -f force-present.flag ] || export PNGC_FORCE_PRESENT=1
+  [ ! -f xfb-ram.flag ] || export PNGC_XFB_RAM=1
+  [ ! -f gx-inline.flag ] || export GCRT_GX_INLINE=1
+  [ ! -f gl-inline.flag ] || export GCRT_GL_INLINE=1
+  [ ! -f gx-eager.flag ] || export GCRT_GX_EAGER=1
+  [ ! -f copy-sync.flag ] || export GCRT_COPY_SYNC=1
+  [ ! -f sync-live.flag ] || export GCRT_SYNC_LIVE=1
   [ ! -f async-shaders.flag ] || export PNGC_ASYNC_SHADERS=1
   args=(--seconds 120 --capture "$captures" --capture-every 600)
   [ ! -f profile.flag ] || args+=(--profile-from 5)
   [ ! -f windowed.flag ] || args+=(--windowed)
   [ ! -f display-probe.flag ] || export PNGC_DISPLAY_PROBE=1
+  [ ! -f xfb-probe.flag ] || export PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1
   # External watchdog also covers a stall before VI retraces begin.
   timeout -k 5 300 bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" "${args[@]}"
   rc=$?

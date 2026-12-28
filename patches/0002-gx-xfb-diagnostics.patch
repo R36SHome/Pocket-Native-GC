@@ -1,0 +1,217 @@
+--- a/frontend/src/frontend.cpp
++++ b/frontend/src/frontend.cpp
+@@ -369,6 +369,60 @@
+ 
+ bool usable_drawable(int w, int h) { return w >= 16 && h >= 16; }
+ 
++std::uint64_t xfb_hash(const std::uint8_t* data, std::size_t size) {
++    std::uint64_t hash = 14695981039346656037ull;
++    for (std::size_t i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
++    return hash;
++}
++
++bool xfb_span(std::uint32_t address, int w, int h, std::size_t stride, std::size_t& bytes) {
++    if (w <= 0 || w > 2048 || (w & 1) || h <= 0 || h > 2048 || stride < std::size_t(w) * 2 ||
++        stride > kRamSize || address >= kRamSize) return false;
++    const std::uint64_t span = std::uint64_t(h - 1) * stride + std::uint64_t(w) * 2;
++    if (span > kRamSize - address) return false;
++    bytes = static_cast<std::size_t>(span);
++    return true;
++}
++
++// Synthetic YUYV fixture, independent of any disc or guest.
++void xfb_probe(int w, int h) {
++    sg::GlesLimits limits;
++    limits.xfb_ram = true;
++    limits.direct.background_programs = false;
++    sg::GlesRenderer probe(limits);
++    probe.program_builder();
++    constexpr unsigned fw = 64, fh = 32;
++    constexpr std::size_t stride = fw * 2;
++    alignas(32) std::array<std::uint8_t, stride * fh> pixels{};
++    sg::DisplayCopy copy{};
++    copy.efb = limits.efb;
++    copy.width = fw; copy.height = fh; copy.stride = stride;
++    copy.filter = {0, 64, 0};
++    probe.clear({{0, 0, 0}});
++    probe.copy_display(copy, pixels.data(), pixels.size());
++    const auto hash_before = xfb_hash(pixels.data(), pixels.size());
++    sg::FramebufferView view{{pixels.data(), pixels.size()}, fw, fh, stride};
++    const bool first = probe.present_framebuffer(view, w, h);
++    const bool duplicate = probe.present_framebuffer(view, w, h);
++    std::array<unsigned char, 4> before{}, after{};
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, before.data());
++    for (std::size_t i = 0; i < pixels.size(); i += 4) {
++        pixels[i] = pixels[i + 2] = 235;
++        pixels[i + 1] = pixels[i + 3] = 128;
++    }
++    const auto hash_after = xfb_hash(pixels.data(), pixels.size());
++    const bool forced = probe.present_framebuffer(view, w, h, false, true);
++    glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, after.data());
++    const auto error = glGetError();
++    log("XFB probe: first=%u duplicate=%u forced=%u hash_changed=%u before=%u after=%u error=0x%x\n",
++        unsigned(first), unsigned(duplicate), unsigned(forced), unsigned(hash_before != hash_after),
++        unsigned(before[0]), unsigned(after[0]), unsigned(error));
++    if (!first || duplicate || !forced || hash_before == hash_after || before[0] > 25 || after[0] < 220 || error != GL_NO_ERROR)
++        fatal("XFB probe failed");
++    log("XFB probe: PASS\n");
++}
++
+ struct Display {
+     SDL_Window* window = nullptr;
+     SDL_GLContext gl = nullptr;
+@@ -884,6 +938,7 @@
+     SDL_GL_GetDrawableSize(display.window, &width, &height);
+     log("Display: %dx%d\n", width, height);
+     if (std::getenv("PNGC_DISPLAY_PROBE")) {
++        if (std::getenv("PNGC_XFB_PROBE")) xfb_probe(width, height);
+         log("Display: probe completed (no guest boot)\n");
+         SDL_GL_DeleteContext(display.gl);
+         SDL_DestroyWindow(display.window);
+@@ -914,6 +969,12 @@
+     limits.direct.stamp_resident_copies = true;
+     // Token handlers test single pixels (Sunshine: Mario's visibility marker, the sun's depth).
+     limits.direct.snapshot_scale = 1;
++    limits.xfb_ram = std::getenv("PNGC_XFB_RAM") != nullptr;
++    const bool xfb_ram = limits.xfb_ram;
++    const bool force_frequent = std::getenv("PNGC_FORCE_PRESENT") != nullptr;
++    log("XFB: mode=%s; force=%s; periodic RAM fingerprint enabled\n",
++        xfb_ram ? "synchronous YUYV RAM" : "GPU resident",
++        force_frequent || xfb_ram ? "every 2 fields" : "every 60 fields");
+     limits.direct.program_cache = cache;
+     limits.direct.background_programs = std::getenv("PNGC_ASYNC_SHADERS") != nullptr;
+     log("Shaders: %s; disk cache enabled\n", limits.direct.background_programs ? "background (comparison)" : "synchronous first-use");
+@@ -976,7 +1037,10 @@
+     if (draw_rate) log("GX: at most %u frames drawn per second\n", draw_rate);
+     static TimedBackend backend(starlet_backend(&adapter, gx));
+     // GCRT_GX_INLINE=1 decodes on the guest thread, GCRT_GL_INLINE=1 makes the GL calls there or on the GX thread.
+-    const bool gx_thread = !std::getenv("GCRT_GX_INLINE");
++    const bool gx_thread = !xfb_ram && !std::getenv("GCRT_GX_INLINE");
++    log("Threads: GX=%s GL=%s eager_fifo=%u copy_sync=%u\n",
++        gx_thread ? "worker" : "guest", std::getenv("GCRT_GL_INLINE") ? "inline" : "submission",
++        unsigned(std::getenv("GCRT_GX_EAGER") != nullptr), unsigned(std::getenv("GCRT_COPY_SYNC") != nullptr));
+     const bool present_thread = game.present_thread && !std::getenv("GCRT_GL_INLINE") && !std::getenv("GCRT_PRESENT_INLINE");
+     const SDL_GLContext presenter = present_thread ? display.presenter() : nullptr;
+     SDL_Window* const gl_window = presenter ? nullptr : display.window;
+@@ -1003,7 +1067,8 @@
+     if (gx_thread) {
+         SDL_GL_MakeCurrent(display.window, nullptr);
+         backend.on_attach = [submission, &display] {
+-            if (std::getenv("GCRT_GL_INLINE")) SDL_GL_MakeCurrent(display.window, display.gl);
++            if (std::getenv("GCRT_GL_INLINE") && SDL_GL_MakeCurrent(display.window, display.gl) != 0)
++                fatal("GL inline: SDL_GL_MakeCurrent: %s", SDL_GetError());
+             renderer.adopt_thread();
+             submission();
+         };
+@@ -1063,7 +1128,9 @@
+         int dw = 0, dh = 0;
+         SDL_GL_GetDrawableSize(display.window, &dw, &dh);
+         // On the renderer's thread, after the commands queued so far.
+-        gx_post([vi_xfb = xfb, dw, dh] {
++        const bool sample = field == 1 || field % 60 == 0;
++        const bool force = sample || ((force_frequent || xfb_ram) && field % 2 == 0);
++        auto present = [vi_xfb = xfb, dw, dh, field, sample, force] {
+             if (!usable_drawable(dw, dh)) {
+                 ++invalid_extent;
+                 return;
+@@ -1072,17 +1139,39 @@
+             const std::uint32_t xfb = shown_xfb(vi_xfb);
+             int w = 0, h = 0;
+             std::size_t stride = 0;
+-            if (xfb_info(xfb, w, h, stride)) {
+-                sg::FramebufferView view{{phys(xfb), (static_cast<std::size_t>(h) - 1) * stride + static_cast<std::size_t>(w) * 2},
+-                                         static_cast<unsigned>(w), static_cast<unsigned>(h), stride};
++            std::size_t bytes = 0;
++            if (xfb_info(xfb, w, h, stride) && xfb_span(xfb, w, h, stride, bytes)) {
++                sg::FramebufferView view{{phys(xfb), bytes}, static_cast<unsigned>(w), static_cast<unsigned>(h), stride};
+                 ++valid_xfb;
+-                if (renderer.present_framebuffer(view, dw, dh)) ++presents;
++                if (sample) {
++                    static std::uint32_t last_addr = 0;
++                    static std::uint64_t last_hash = 0;
++                    static bool have_hash = false;
++                    const auto hash = xfb_hash(view.bytes.data, bytes);
++                    log("XFB RAM: field=%llu VI=%08x shown=%08x %dx%d stride=%zu bytes=%zu hash=%016llx changed=%u same_address=%u\n",
++                        (unsigned long long)field, vi_xfb, xfb, w, h, stride, bytes, (unsigned long long)hash,
++                        unsigned(have_hash && hash != last_hash), unsigned(have_hash && last_addr == xfb));
++                    last_addr = xfb; last_hash = hash; have_hash = true;
++                }
++                if (renderer.present_framebuffer(view, dw, dh, false, force)) ++presents;
+             } else {
+                 ++black_xfb;
+-                if (renderer.present_framebuffer({}, dw, dh, true)) ++presents;
++                if (sample) log("XFB RAM: field=%llu VI=%08x shown=%08x unknown or invalid span\n",
++                    (unsigned long long)field, vi_xfb, xfb);
++                if (renderer.present_framebuffer({}, dw, dh, true, force)) ++presents;
++            }
++            if (sample) {
++                const auto& s = gx_stats();
++                log("GX decoded: bytes=%llu draws=%llu display=%llu texture=%llu done=%llu tokens=%llu\n",
++                    (unsigned long long)s.bytes, (unsigned long long)s.draws, (unsigned long long)s.display_copies,
++                    (unsigned long long)s.texture_copies, (unsigned long long)s.draw_dones, (unsigned long long)s.tokens);
+             }
+             gx_cpu_ns += thread_cpu_ns() - t;
+-        });
++        };
++        // The RAM fingerprint and explicit RAM mode must not race guest writes.
++        if (sample || xfb_ram) gx_call(present);
++        else gx_post(present);
++        if (sample) gx_log_diagnostics();
+         // Fields between new display copies, as the screen shows them.
+         static std::uint64_t paced_copies = 0, paced_field = 0;
+         static unsigned slowest = 0, late = 0, paced = 0;
+--- a/runtime/src/gx.cpp
++++ b/runtime/src/gx.cpp
+@@ -286,6 +286,7 @@
+     std::uint32_t base = 0, end = 0, wptr = 0, wrap = 0;
+     // The last four bytes, then the next four: a command can cross bursts.
+     std::uint8_t seam[8] = {};
++    std::uint64_t total_bytes = 0, linked_bytes = 0, unlinked_bytes = 0;
+ 
+     void set_cpu_fifo(std::uint32_t b, std::uint32_t e, std::uint32_t w) override {
+         if (verbosity > 3 && b != base) log("gx: CPU FIFO base %08x end %08x write %08x (gather %zu)\n", b, e, w, gathered());
+@@ -318,6 +319,8 @@
+     void burst(const std::uint8_t* bytes, std::size_t count) override {
+         const bool linked = cp.linked();
+         const std::uint32_t size = static_cast<std::uint32_t>(32 * count);
++        total_bytes += size;
++        if (linked) linked_bytes += size; else unlinked_bytes += size;
+         if (!tracing && wptr >= 0x3100 && phys_ok(wptr, size) && (!end || wptr + size <= end)) {
+             std::memcpy(phys(wptr), bytes, size);
+             wptr += size;
+@@ -388,6 +391,23 @@
+     set_efb_access(&efb);
+ }
+ 
++void gx_log_diagnostics() {
++    std::size_t queued = 0, tasks = 0;
++    bool busy = false;
++    if (worker) {
++        std::lock_guard<std::mutex> lock(worker->mutex);
++        queued = worker->queued;
++        tasks = worker->items.size();
++        busy = worker->busy;
++    }
++    log("GX FIFO: gathered=%llu linked=%llu unlinked=%llu pending=%zu queued=%zu tasks=%zu busy=%u CP.control=%04x link=%u CPU.write=%08x CP.write=%08x GP.read=%08x PE.status=%04x PE.token=%04x PE.deferred=%zu finish.held=%u finish.submitted=%llu\n",
++        (unsigned long long)pipe.total_bytes, (unsigned long long)pipe.linked_bytes,
++        (unsigned long long)pipe.unlinked_bytes, pending.size(), queued, tasks, unsigned(busy),
++        unsigned(cp.regs[CP_CONTROL / 2]), unsigned(cp.linked()), pipe.wptr,
++        cp.pair(CP_FIFO_WRITE), worker ? gp_read.load(std::memory_order_acquire) : cp.pair(CP_FIFO_READ),
++        unsigned(pe.regs[5]), unsigned(pe.token), pe.deferred.size(), held_finishes, (unsigned long long)draw_dones);
++}
++
+ void gx_trace_dump() {
+     if (!tracing) return;
+     for (std::size_t i = trace_next > 64 ? trace_next - 64 : 0; i < trace_next; ++i) {
+--- a/runtime/include/gcrt/gx.hpp
++++ b/runtime/include/gcrt/gx.hpp
+@@ -49,6 +49,8 @@
+ // Call before host DMA (disc, ARAM, audio, EXI) reads or writes guest RAM.
+ void gx_before_dma(std::uint32_t physical, std::uint32_t size, bool write);
+ void gx_trace_dump();
++// Guest thread: log CP/PE state without reading emulated MMIO.
++void gx_log_diagnostics();
+ 
+ } // namespace gcrt
+ 
