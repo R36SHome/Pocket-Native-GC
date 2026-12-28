@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.6 GX Linked FIFO Replay"
+echo "Pocket Native GC v0.0.7 GX Replay Guard"
 uname -a
 cat /etc/os-release
 free -m

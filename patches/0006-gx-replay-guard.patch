@@ -1,0 +1,174 @@
+--- a/runtime/src/gx.cpp
++++ b/runtime/src/gx.cpp
+@@ -151,6 +151,33 @@
+ std::uint64_t split_bytes = 0, split_batches = 0, split_invalid = 0, control_changes = 0;
+ const bool linked_replay = std::getenv("PNGC_NO_LINK_REPLAY") == nullptr;
+ std::uint64_t linked_replay_bytes = 0, linked_replay_batches = 0, linked_enable_pending = 0;
++std::uint64_t duplicate_bytes = 0, rejected_replays = 0, replay_ranges = 0;
++enum BurstState : std::uint64_t { Unknown = 0, Recorded = 1, Submitted = 2 };
++std::vector<std::uint64_t> burst_marks;
++
++std::uint64_t burst_fingerprint(const std::uint8_t* data) {
++    std::uint64_t hash = 0xcbf29ce484222325ull;
++    for (unsigned i = 0; i < 32; i += 8) {
++        std::uint64_t word;
++        std::memcpy(&word, data + i, sizeof word);
++        hash = (hash ^ word) * 0x100000001b3ull;
++    }
++    return hash & ~3ull;
++}
++
++void mark_bursts(std::uint32_t at, const std::uint8_t* data, std::uint32_t size, BurstState state) {
++    if (!split_fifo || !backend || (at & 31) || at >= kRamSize || size > kRamSize - at) return;
++    if (burst_marks.empty()) burst_marks.resize(kRamSize / 32);
++    for (std::uint32_t i = 0; i < size; i += 32)
++        burst_marks[(at + i) / 32] = burst_fingerprint(data + i) | state;
++}
++
++BurstState burst_state(std::uint32_t at) {
++    if (burst_marks.empty() || at >= kRamSize || (at & 31)) return Unknown;
++    const auto mark = burst_marks[at / 32];
++    if ((mark & ~3ull) != burst_fingerprint(phys(at))) return Unknown;
++    return static_cast<BurstState>(mark & 3);
++}
+ void submit_pending();
+ 
+ 
+@@ -326,7 +353,10 @@
+                 static int reported = 0;
+                 if (reported++ < 3) log("gx: gather burst to low memory %08x (fifo %08x-%08x)\n", wptr, base, end);
+             }
+-            if (phys_ok(wptr, 32)) std::memcpy(phys(wptr), b, 32);
++            if (phys_ok(wptr, 32)) {
++                std::memcpy(phys(wptr), b, 32);
++                mark_bursts(wptr, b, 32, linked ? Submitted : Recorded);
++            }
+             if (tracing) trace(linked ? 'B' : 'b', wptr, 0, 0, b);
+             wptr += 32;
+             // The end register holds the address of the FIFO's last burst.
+@@ -345,6 +375,7 @@
+         if (linked) linked_bytes += size; else unlinked_bytes += size;
+         if (!tracing && wptr >= 0x3100 && phys_ok(wptr, size) && (!end || wptr + size <= end)) {
+             std::memcpy(phys(wptr), bytes, size);
++            mark_bursts(wptr, bytes, size, linked ? Submitted : Recorded);
+             wptr += size;
+         } else {
+             write_bursts(bytes, count, linked);
+@@ -422,6 +453,8 @@
+         tasks = worker->items.size();
+         busy = worker->busy;
+     }
++    log("GX replay guard: duplicate_bytes=%llu rejected_ranges=%llu\n",
++        (unsigned long long)duplicate_bytes, (unsigned long long)rejected_replays);
+     log("GX linked replay: mode=%s recovered=%llu batches=%llu enable_pending=%llu\n",
+         split_fifo && linked_replay ? "enabled" : "disabled", (unsigned long long)linked_replay_bytes,
+         (unsigned long long)linked_replay_batches, (unsigned long long)linked_enable_pending);
+@@ -452,8 +485,9 @@
+     std::uint8_t first[32], second[32];
+     std::memset(first, 0x31, sizeof first);
+     std::memset(second, 0x62, sizeof second);
+-    std::memcpy(phys(end), first, 32);
+-    std::memcpy(phys(base), second, 32);
++    pipe.set_cpu_fifo(base, end, end);
++    pipe.burst(first, 1);
++    pipe.burst(second, 1);
+     cp.set_pair(CP_FIFO_BASE, base);
+     cp.set_pair(CP_FIFO_END, end);
+     cp.set_pair(CP_FIFO_READ, end);
+@@ -503,7 +537,35 @@
+         cp.pair(CP_FIFO_READ) != other + 96 || cp.pair(CP_FIFO_DISTANCE) ||
+         linked_replay_bytes != 64 || linked_enable_pending != 1) return false;
+     gx_flush();
+-    const bool pass = sink.received.size() == 192;
++    if (sink.received.size() != 192) return false;
++    cp.write16(CP_CONTROL, 0);
++    cp.set_pair(CP_FIFO_READ, other + 32);
++    cp.set_pair(CP_FIFO_WRITE, other + 96);
++    cp.set_pair(CP_FIFO_DISTANCE, 64);
++    cp.write16(CP_CONTROL, kGpLink | kReadEnable);
++    gx_flush();
++    if (sink.received.size() != 192 || duplicate_bytes != 64 ||
++        cp.pair(CP_FIFO_DISTANCE) || cp.pair(CP_FIFO_READ) != other + 96) return false;
++    cp.write16(CP_CONTROL, 0);
++    pipe.set_cpu_fifo(other, other_end, other + 96);
++    pipe.burst(second, 1);
++    cp.set_pair(CP_FIFO_READ, other + 64);
++    cp.set_pair(CP_FIFO_WRITE, other);
++    cp.set_pair(CP_FIFO_DISTANCE, 64);
++    cp.write16(CP_CONTROL, kGpLink | kReadEnable);
++    gx_flush();
++    if (sink.received.size() != 224 || duplicate_bytes != 96 ||
++        std::memcmp(sink.received.data() + 192, second, 32) || cp.pair(CP_FIFO_DISTANCE)) return false;
++    cp.write16(CP_CONTROL, 0);
++    pipe.set_cpu_fifo(other, other_end, other);
++    pipe.burst(first, 1);
++    phys(other)[0] ^= 0xFF;
++    cp.set_pair(CP_FIFO_READ, other);
++    cp.set_pair(CP_FIFO_WRITE, other + 32);
++    cp.set_pair(CP_FIFO_DISTANCE, 32);
++    cp.write16(CP_CONTROL, kGpLink | kReadEnable);
++    gx_flush();
++    const bool pass = sink.received.size() == 224 && rejected_replays > 0 && cp.pair(CP_FIFO_DISTANCE) == 32;
+     backend = nullptr;
+     return pass;
+ }
+@@ -525,7 +587,7 @@
+ namespace {
+ 
+ void CommandProcessor::pull_programmed_fifo() {
+-    if (!split_fifo || !backend || !read_enabled() || (linked() && !linked_replay)) return;
++    if (!split_fifo || !backend || !read_enabled() || (linked() && !linked_replay) || (worker && worker->on_worker())) return;
+     const bool replay_linked = linked();
+     const std::uint32_t base = pair(CP_FIFO_BASE), end = pair(CP_FIFO_END) & ~31u;
+     std::uint32_t read = pair(CP_FIFO_READ), remaining = pair(CP_FIFO_DISTANCE);
+@@ -542,11 +604,39 @@
+                 base, end, read, write, remaining);
+         return;
+     }
++    // Only the newest CPU gather writes are eligible for replay.
++    std::uint32_t duplicate_prefix = 0;
++    bool fresh = false, reject = false;
++    for (std::uint32_t left = remaining, at = read; left; left -= 32) {
++        const auto state = burst_state(at);
++        if (state == Recorded) fresh = true;
++        else if (state == Submitted && !fresh) duplicate_prefix += 32;
++        else { reject = true; break; }
++        at = at == end ? base : at + 32;
++    }
++    if (reject) {
++        if (++rejected_replays <= 8)
++            log("GX replay guard: rejected read=%08x write=%08x distance=%u\n", read, write, remaining);
++        return;
++    }
++    if (++replay_ranges <= 16)
++        log("GX replay guard: accepted read=%08x write=%08x duplicate=%u fresh=%u\n",
++            read, write, duplicate_prefix, remaining - duplicate_prefix);
+     submit_pending();
++    if (duplicate_prefix) {
++        if (worker && !worker->on_worker()) worker->drain();
++        read = base + (read - base + duplicate_prefix) % size;
++        remaining -= duplicate_prefix;
++        set_pair(CP_FIFO_READ, read);
++        set_pair(CP_FIFO_DISTANCE, remaining);
++        gp_read.store(read, std::memory_order_release);
++        duplicate_bytes += duplicate_prefix;
++    }
+     while (remaining) {
+         const std::uint32_t count = std::min({remaining, end - read + 32, std::uint32_t(kFeedThreshold)});
+         const auto* data = phys(read);
+         pending.insert(pending.end(), data, data + count);
++        mark_bursts(read, data, count, Submitted);
+         std::memcpy(pipe.seam + 4, data, 4);
+         if (has_draw_done(pipe.seam, sizeof pipe.seam) || has_draw_done(data, count)) ++draw_dones;
+         std::memcpy(pipe.seam, data + count - 4, 4);
+--- a/frontend/src/frontend.cpp
++++ b/frontend/src/frontend.cpp
+@@ -940,7 +940,7 @@
+     if (std::getenv("PNGC_DISPLAY_PROBE")) {
+         if (std::getenv("PNGC_FIFO_PROBE")) {
+             if (!gx_fifo_probe()) fatal("GX FIFO probe failed");
+-            log("GX FIFO probe: PASS (wrap, read enable, no duplicate, invalid distance, unlinked recording, linked burst, prefilled linked FIFO before new burst)\n");
++            log("GX FIFO probe: PASS (wrap, read enable, no duplicate, invalid distance, unlinked recording, linked burst, prefilled linked FIFO before new burst, stale suffix, mixed wrap, mutated RAM rejection)\n");
+         }
+         if (std::getenv("PNGC_XFB_PROBE")) xfb_probe(width, height);
+         log("Display: probe completed (no guest boot)\n");

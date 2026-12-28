@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.6 — GX Linked FIFO Replay
+# Pocket Native GC v0.0.7 — GX Replay Guard
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -85,12 +85,35 @@ then read before a new direct burst, and verifies exact order and counts.
 This is still an experimental CP model and is not a guarantee of a
 visible game frame. The previous behavior remains selectable.
 
+## v0.0.7 changes
+
+On the handheld v0.0.6 aborted (exit 134) when enabling linked read
+with 896 bytes programmed in a range apparently already submitted via
+the direct linked path. The backend rejected an unsupported GX opcode.
+Duplicate or partial-stream replay is the leading explanation, not yet
+confirmed on hardware. A valid address/distance does not prove the
+bytes are new.
+
+The guard marks each latest 32-byte CPU gather write in MEM1 as recorded
+or submitted, with a content fingerprint. It replays only recorded data
+whose fingerprint still matches, skips a verified already-submitted
+prefix, and rejects unknown, changed, or non-prefix duplicate ranges.
+Tracking uses roughly 6 MiB lazily allocated in the runtime. MEM2 or
+other untracked ranges are conservatively rejected. This is not a
+complete RAM-write provenance model; equal-content overwrites outside
+the gather path are not distinguishable by fingerprint. The old modes
+remain selectable via no-link-replay.flag and legacy-fifo.flag.
+
+The expanded synthetic probe tests stale submitted suffix, mixed
+submitted/new data across wrap and rejection after RAM mutation.
+All tests use invented data; game-specific assets are not included.
+
 ## Install / retest
 
 Extract the ARM64 artifact into the existing ports directory. Keep your own
 `Resident Evil Zero Disc1.iso`, saves and cache in `pocket-native-gc`.
 Replace launcher and binaries. Remove `headless.flag`, `profile.flag` and
-other comparison flags for the first v0.0.6 default run. Launch from Ports,
+other comparison flags for the first v0.0.7 default run. Launch from Ports,
 allow the 120-second diagnostic to finish, then send `logs/runtime.log`.
 The captures are stored locally in a new subdirectory of `logs/captures`.
 A 300-second external watchdog covers stalls before retraces.
