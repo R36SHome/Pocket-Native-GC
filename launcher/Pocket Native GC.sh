@@ -5,7 +5,7 @@ cd "$ROOT" || exit 1
 mkdir -p logs
 exec >logs/runtime.log 2>&1
 set -x
-echo "Pocket Native GC v0.0.7 GX Replay Guard"
+echo "Pocket Native GC v0.0.8 Performance Optimization"
 uname -a
 cat /etc/os-release
 free -m
@@ -22,7 +22,9 @@ if [ ! -f headless.flag ]; then
   ldd bin/pocket-native-gc
   export GCRT_VERBOSE=1
   unset PNGC_ASYNC_SHADERS PNGC_DISPLAY_PROBE PNGC_XFB_PROBE PNGC_XFB_RAM PNGC_FORCE_PRESENT
-  unset PNGC_NO_LINK_REPLAY PNGC_LEGACY_FIFO PNGC_FIFO_PROBE GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
+  unset PNGC_BASELINE_PERF PNGC_NO_SHADER_PREBUILD PNGC_PREBUILD_PROBE PNGC_NO_LINK_REPLAY PNGC_LEGACY_FIFO PNGC_FIFO_PROBE GCRT_GX_INLINE GCRT_GL_INLINE GCRT_GX_EAGER GCRT_COPY_SYNC GCRT_SYNC_LIVE
+  [ ! -f baseline-perf.flag ] || export PNGC_BASELINE_PERF=1
+  [ ! -f no-shader-prebuild.flag ] || export PNGC_NO_SHADER_PREBUILD=1
   [ ! -f no-link-replay.flag ] || export PNGC_NO_LINK_REPLAY=1
   [ ! -f legacy-fifo.flag ] || export PNGC_LEGACY_FIFO=1
   [ ! -f fifo-probe.flag ] || export PNGC_DISPLAY_PROBE=1 PNGC_FIFO_PROBE=1
@@ -34,13 +36,15 @@ if [ ! -f headless.flag ]; then
   [ ! -f copy-sync.flag ] || export GCRT_COPY_SYNC=1
   [ ! -f sync-live.flag ] || export GCRT_SYNC_LIVE=1
   [ ! -f async-shaders.flag ] || export PNGC_ASYNC_SHADERS=1
-  args=(--seconds 120 --capture "$captures" --capture-every 600)
+  capture_every=1800
+  [ ! -f baseline-perf.flag ] && [ ! -f capture.flag ] || capture_every=600
+  args=(--seconds 240 --capture "$captures" --capture-every "$capture_every")
   [ ! -f profile.flag ] || args+=(--profile-from 5)
   [ ! -f windowed.flag ] || args+=(--windowed)
   [ ! -f display-probe.flag ] || export PNGC_DISPLAY_PROBE=1
   [ ! -f xfb-probe.flag ] || export PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1
   # External watchdog also covers a stall before VI retraces begin.
-  timeout -k 5 300 bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" "${args[@]}"
+  timeout -k 5 600 bin/pocket-native-gc "$ISO" "$ROOT/saves" "$ROOT/cache" "${args[@]}"
   rc=$?
   echo "Graphics exit: $rc"
   exit "$rc"

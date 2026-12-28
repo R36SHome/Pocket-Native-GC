@@ -1,0 +1,42 @@
+--- a/include/starlet/gx/gles/direct.hpp
++++ b/include/starlet/gx/gles/direct.hpp
+@@ -45,6 +45,7 @@
+     // With fast shading and a cache, missing programs are built in the background and their draws skipped meanwhile.
+     // Otherwise the GL thread compiles them before the draw.
+     bool background_programs = true;
++    bool prebuild_programs = false;
+     // The GL thread links a program itself once its draws have waited unready_link_ms and no builder worker has started
+     // it; 0 always waits for the builder. It does so at most every unready_link_interval_ms, because a scene that
+     // needs many programs would stall for all their links (seconds on Mali).
+--- a/src/gx/gles/direct.cpp
++++ b/src/gx/gles/direct.cpp
+@@ -928,7 +928,7 @@
+             program_cache = std::make_unique<GlesProgramCache>(limits.program_cache);
+             internal_cache = std::make_unique<GlesProgramCache>(program_cache->enabled() ? limits.program_cache + "/internal" : "");
+             gl_check("direct renderer initialization");
+-            if (limits.shading == DirectShading::fast && program_cache->enabled() && limits.background_programs)
++            if (limits.shading == DirectShading::fast && program_cache->enabled() && (limits.background_programs || limits.prebuild_programs))
+                 builder = std::make_unique<GlesProgramBuilder>(*program_cache, limits.program_lists, fetch, 2u, limits.builder_policy,
+                     GlesInternalPrograms{internal_cache.get(), [this](const auto& words) { return internal_sources(words); }});
+         }, true);
+@@ -1238,7 +1238,7 @@
+         const auto& v = p.plan->vertex; const auto& f = p.plan->fragment;
+         const auto now = std::chrono::steady_clock::now();
+         bool fallback = false;
+-        if (builder && builder->running() && !program_cache->contains(v, f) && !(p.requested && !builder->building(v, f))) {
++        if (limits.background_programs && builder && builder->running() && !program_cache->contains(v, f) && !(p.requested && !builder->building(v, f))) {
+             const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(now - p.requested_at);
+             const auto since_link = last_fallback == std::chrono::steady_clock::time_point{} ? std::chrono::milliseconds::max()
+                                   : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_fallback);
+@@ -3725,7 +3725,10 @@
+ }
+ 
+ void GlesDirect::build_programs_in_background() {
+-    if (impl_->builder) impl_->builder->background();
++    if (impl_->builder) {
++        if (impl_->limits.background_programs) impl_->builder->background();
++        else impl_->builder.reset();
++    }
+ }
+ 
+ const UnreportedWrites& GlesDirect::unreported_writes() const { return impl_->unreported; }

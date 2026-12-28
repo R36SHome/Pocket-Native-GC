@@ -55,6 +55,14 @@ jobs:
           git -C upstream apply --check ../patches/0006-gx-replay-guard.patch
           git -C upstream apply ../patches/0006-gx-replay-guard.patch
           git -C upstream diff --check
+      - name: Apply v0.0.8 performance and startup shader patches
+        run: |
+          git -C upstream apply --check ../patches/0007-performance-runtime.patch
+          git -C upstream apply ../patches/0007-performance-runtime.patch
+          git -C upstream/third_party/starlet apply --check ../../../patches/0008-starlet-startup-prebuild.patch
+          git -C upstream/third_party/starlet apply ../../../patches/0008-starlet-startup-prebuild.patch
+          git -C upstream diff --check
+          git -C upstream/third_party/starlet diff --check
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
@@ -65,12 +73,20 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p /tmp/pngc-probe
-          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1 PNGC_FIFO_PROBE=1 \
+          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1 PNGC_FIFO_PROBE=1 PNGC_PREBUILD_PROBE=1 \
             xvfb-run -a -s '-screen 0 800x600x24' timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/display.log
           grep -F 'Display: 800x600' /tmp/pngc-probe/display.log
+          grep -F 'GX perf probe: PASS' /tmp/pngc-probe/display.log
+          grep -F 'Shader startup probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'mutated RAM rejection)' /tmp/pngc-probe/display.log
           grep -F 'XFB probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'Display: probe completed (no guest boot)' /tmp/pngc-probe/display.log
+      - name: Baseline comparison smoke test
+        run: |
+          set -o pipefail
+          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 PNGC_DISPLAY_PROBE=1 PNGC_FIFO_PROBE=1 PNGC_BASELINE_PERF=1 \
+            xvfb-run -a timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/baseline.log
+          grep -F 'GX FIFO probe: PASS' /tmp/pngc-probe/baseline.log
       - name: Package diagnostic
         run: |
           mkdir -p dist/pocket-native-gc/bin
@@ -78,12 +94,12 @@ jobs:
           cp launcher/*.sh dist/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.7 GX Replay Guard\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.8 Performance Optimization\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.7-arm64
+          name: Pocket-Native-GC-v0.0.8-arm64
           path: dist/
 

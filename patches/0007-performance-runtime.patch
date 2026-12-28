@@ -1,0 +1,188 @@
+--- a/runtime/src/gx.cpp
++++ b/runtime/src/gx.cpp
+@@ -152,6 +152,8 @@
+ const bool linked_replay = std::getenv("PNGC_NO_LINK_REPLAY") == nullptr;
+ std::uint64_t linked_replay_bytes = 0, linked_replay_batches = 0, linked_enable_pending = 0;
+ std::uint64_t duplicate_bytes = 0, rejected_replays = 0, replay_ranges = 0;
++const bool perf_mode = std::getenv("PNGC_BASELINE_PERF") == nullptr;
++std::uint64_t cp_config_reads = 0, cp_control_drains_avoided = 0, replay_rehashes_avoided = 0;
+ enum BurstState : std::uint64_t { Unknown = 0, Recorded = 1, Submitted = 2 };
+ std::vector<std::uint64_t> burst_marks;
+ 
+@@ -220,6 +222,10 @@
+             latched = high ? lo : 0;
+             return high ? value >> 16 : value & 0xFFFF;
+         }
++        if (perf_mode && (o == CP_CONTROL || (o >= CP_FIFO_BASE && o < CP_FIFO_DISTANCE))) {
++            ++cp_config_reads;
++            return regs[o / 2];
++        }
+         gx_drain();
+         if (o == 0x00) return kGpIdle;
+         return o < 0x80 ? regs[o / 2] : 0;
+@@ -227,8 +233,12 @@
+     void write16(std::uint32_t o, std::uint32_t v) override {
+         if (o >= 0x80) return;
+         const bool control_changed = o == CP_CONTROL && regs[o / 2] != v;
++        const bool routing_changed = control_changed && ((regs[o / 2] ^ v) & (kReadEnable | kGpLink));
+         if (control_changed) {
+-            if (split_fifo && read_enabled()) gx_drain();
++            if (split_fifo && read_enabled()) {
++                if (!perf_mode || ((regs[o / 2] ^ v) & (kReadEnable | kGpLink))) gx_drain();
++                else ++cp_control_drains_avoided;
++            }
+             ++control_changes;
+             if (control_changes <= 32)
+                 log("GX CP control: %04x -> %04x base=%08x end=%08x read=%08x write=%08x distance=%u\n",
+@@ -236,7 +246,7 @@
+                     pair(CP_FIFO_READ), pair(CP_FIFO_WRITE), pair(CP_FIFO_DISTANCE));
+         }
+         regs[o / 2] = static_cast<std::uint16_t>(v);
+-        if (control_changed && split_fifo && read_enabled() && linked() && linked_replay && pair(CP_FIFO_DISTANCE)) {
++        if (control_changed && (!perf_mode || routing_changed) && split_fifo && read_enabled() && linked() && linked_replay && pair(CP_FIFO_DISTANCE)) {
+             ++linked_enable_pending;
+             pull_programmed_fifo();
+         }
+@@ -453,6 +463,9 @@
+         tasks = worker->items.size();
+         busy = worker->busy;
+     }
++    log("GX perf: mode=%s config_reads=%llu control_drains_avoided=%llu rehashes_avoided=%llu\n",
++        perf_mode ? "optimized" : "baseline", (unsigned long long)cp_config_reads,
++        (unsigned long long)cp_control_drains_avoided, (unsigned long long)replay_rehashes_avoided);
+     log("GX replay guard: duplicate_bytes=%llu rejected_ranges=%llu\n",
+         (unsigned long long)duplicate_bytes, (unsigned long long)rejected_replays);
+     log("GX linked replay: mode=%s recovered=%llu batches=%llu enable_pending=%llu\n",
+@@ -566,6 +579,17 @@
+     cp.write16(CP_CONTROL, kGpLink | kReadEnable);
+     gx_flush();
+     const bool pass = sink.received.size() == 224 && rejected_replays > 0 && cp.pair(CP_FIFO_DISTANCE) == 32;
++    if (perf_mode) {
++        const auto rejected = rejected_replays;
++        if (cp.read16(CP_CONTROL) != (kGpLink | kReadEnable) ||
++            cp.read16(CP_FIFO_BASE) != (other & 0xffff) || rejected_replays != rejected ||
++            cp_config_reads < 2 || !replay_rehashes_avoided) return false;
++        cp.write16(CP_CONTROL, kGpLink | kReadEnable | 4);
++        if (!cp_control_drains_avoided || rejected_replays != rejected) return false;
++        cp.read16(0);
++        if (rejected_replays == rejected) return false;
++        log("GX perf probe: PASS (configuration reads preserve FIFO; status reads synchronize)\n");
++    }
+     backend = nullptr;
+     return pass;
+ }
+@@ -636,7 +660,11 @@
+         const std::uint32_t count = std::min({remaining, end - read + 32, std::uint32_t(kFeedThreshold)});
+         const auto* data = phys(read);
+         pending.insert(pending.end(), data, data + count);
+-        mark_bursts(read, data, count, Submitted);
++        if (perf_mode) {
++            for (std::uint32_t i = 0; i < count; i += 32)
++                burst_marks[(read + i) / 32] = (burst_marks[(read + i) / 32] & ~3ull) | Submitted;
++            replay_rehashes_avoided += count / 32;
++        } else mark_bursts(read, data, count, Submitted);
+         std::memcpy(pipe.seam + 4, data, 4);
+         if (has_draw_done(pipe.seam, sizeof pipe.seam) || has_draw_done(data, count)) ++draw_dones;
+         std::memcpy(pipe.seam, data + count - 4, 4);
+--- a/frontend/src/frontend.cpp
++++ b/frontend/src/frontend.cpp
+@@ -732,20 +732,24 @@
+ // thread, and draws whose program isn't built are skipped. Unlisted programs then build in the background.
+ void prepare_programs(sg::GlesRenderer& renderer, SDL_Window* window) {
+     auto s = renderer.program_builder();
+-    while (s.running && !s.planned) {
++    const std::uint64_t deadline = now_ns() + 90000000000ull;
++    while (s.running && !s.planned && now_ns() < deadline) {
++        poll_quit();
+         SDL_Delay(10);
+         s = renderer.program_builder();
+     }
+     if (s.running && s.to_build) {
+         const std::uint64_t start = now_ns();
+         log("Preparing %zu shaders\n", s.to_build);
+-        for (; s.running && !s.lists_done; s = renderer.program_builder()) {
++        for (; s.running && !s.lists_done && now_ns() < deadline; s = renderer.program_builder()) {
+             poll_quit();
+             draw_progress(window, double(s.finished) / double(s.to_build));
+             SDL_Delay(30);
+         }
+         log("Prepared %zu shaders in %.1f s (%zu failed)\n", s.built + s.internal_built, (now_ns() - start) / 1e9, s.failed);
+     }
++    log("Shader startup: listed=%zu missing=%zu finished=%zu rejected=%zu failed=%zu running=%u\n",
++        s.listed, s.to_build, s.finished, s.rejected, s.failed, unsigned(s.running));
+     renderer.build_programs_in_background();
+ }
+ 
+@@ -942,6 +946,18 @@
+             if (!gx_fifo_probe()) fatal("GX FIFO probe failed");
+             log("GX FIFO probe: PASS (wrap, read enable, no duplicate, invalid distance, unlinked recording, linked burst, prefilled linked FIFO before new burst, stale suffix, mixed wrap, mutated RAM rejection)\n");
+         }
++        if (std::getenv("PNGC_PREBUILD_PROBE")) {
++            sg::GlesLimits probe_limits;
++            probe_limits.direct.program_cache = cache;
++            probe_limits.direct.program_lists = {cache + "/programs.list"};
++            probe_limits.direct.shading = sg::DirectShading::fast;
++            probe_limits.direct.background_programs = false;
++            probe_limits.direct.prebuild_programs = true;
++            sg::GlesRenderer prebuild_probe(probe_limits);
++            prepare_programs(prebuild_probe, display.window);
++            if (prebuild_probe.program_builder().running) fatal("Shader startup probe left background worker active");
++            log("Shader startup probe: PASS (synchronous fallback, no background worker)\n");
++        }
+         if (std::getenv("PNGC_XFB_PROBE")) xfb_probe(width, height);
+         log("Display: probe completed (no guest boot)\n");
+         SDL_GL_DeleteContext(display.gl);
+@@ -976,12 +992,17 @@
+     limits.xfb_ram = std::getenv("PNGC_XFB_RAM") != nullptr;
+     const bool xfb_ram = limits.xfb_ram;
+     const bool force_frequent = std::getenv("PNGC_FORCE_PRESENT") != nullptr;
+-    log("XFB: mode=%s; force=%s; periodic RAM fingerprint enabled\n",
++    const bool baseline_perf = std::getenv("PNGC_BASELINE_PERF") != nullptr;
++    const unsigned diagnostic_period = baseline_perf ? 60 : 300;
++    log("XFB: mode=%s; force=%s; RAM fingerprint every %u fields\n",
+         xfb_ram ? "synchronous YUYV RAM" : "GPU resident",
+-        force_frequent || xfb_ram ? "every 2 fields" : "every 60 fields");
++        force_frequent || xfb_ram ? "every 2 fields" : baseline_perf ? "every 60 fields" : "initial only", diagnostic_period);
+     limits.direct.program_cache = cache;
+     limits.direct.background_programs = std::getenv("PNGC_ASYNC_SHADERS") != nullptr;
+-    log("Shaders: %s; disk cache enabled\n", limits.direct.background_programs ? "background (comparison)" : "synchronous first-use");
++    limits.direct.prebuild_programs = !baseline_perf && !std::getenv("PNGC_NO_SHADER_PREBUILD");
++    log("Shaders: %s; startup prebuild=%u; disk cache enabled\n",
++        limits.direct.background_programs ? "background (comparison)" : "synchronous first-use",
++        unsigned(limits.direct.prebuild_programs));
+     limits.direct.program_lists = {cache + "/programs.list"};
+     if (const std::string shipped = shipped_file("programs.list"); !shipped.empty()) limits.direct.program_lists.push_back(shipped);
+     static sg::GlesRenderer renderer(limits);
+@@ -1030,7 +1051,7 @@
+         SDL_GL_SwapWindow(display.window);
+         ++swaps;
+     });
+-    if (limits.direct.background_programs) prepare_programs(renderer, display.window);
++    if (limits.direct.background_programs || limits.direct.prebuild_programs) prepare_programs(renderer, display.window);
+     static StarletRenderer adapter(renderer, game.efb_height);
+     if (const char* d = std::getenv("GCRT_EFB_DUMP")) adapter.efb_dump = d;
+     StarletOptions gx;
+@@ -1132,8 +1153,8 @@
+         int dw = 0, dh = 0;
+         SDL_GL_GetDrawableSize(display.window, &dw, &dh);
+         // On the renderer's thread, after the commands queued so far.
+-        const bool sample = field == 1 || field % 60 == 0;
+-        const bool force = sample || ((force_frequent || xfb_ram) && field % 2 == 0);
++        const bool sample = field == 1 || field % diagnostic_period == 0;
++        const bool force = field == 1 || (baseline_perf && sample) || ((force_frequent || xfb_ram) && field % 2 == 0);
+         auto present = [vi_xfb = xfb, dw, dh, field, sample, force] {
+             if (!usable_drawable(dw, dh)) {
+                 ++invalid_extent;
+@@ -1237,6 +1258,12 @@
+                 (r.direct.geometry_misses - stats.gles.direct.geometry_misses) / f,
+                 (r.direct.geometry_validated_bytes - stats.gles.direct.geometry_validated_bytes) / 1024.0 / f,
+                 (ram_tracking_faults() - stats.faults) / f);
++            log("Shaders cache: hits=%llu misses=%llu stored=%llu rejected=%llu store_failures=%llu\n",
++                (unsigned long long)(d.program_cache.hits - o.program_cache.hits),
++                (unsigned long long)(d.program_cache.misses - o.program_cache.misses),
++                (unsigned long long)(d.program_cache.stored - o.program_cache.stored),
++                (unsigned long long)(d.program_cache.rejected - o.program_cache.rejected),
++                (unsigned long long)(d.program_cache.store_failures - o.program_cache.store_failures));
+             if (const auto misses = r.region_misses - stats.gles.region_misses)
+                 log("snapshots: %.2f reads per frame outside the read-back region\n", misses / f);
+             if (const auto unready = r.direct.unready_draws - stats.gles.direct.unready_draws)

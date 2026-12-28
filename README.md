@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.7 — GX Replay Guard
+# Pocket Native GC v0.0.8 — Performance Optimization
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -108,21 +108,63 @@ The expanded synthetic probe tests stale submitted suffix, mixed
 submitted/new data across wrap and rejection after RAM mutation.
 All tests use invented data; game-specific assets are not included.
 
+## v0.0.8 changes
+
+Reference: v0.0.7 commit 2791b246c6298fb87449660c68832b8fb00e8475.
+The user confirmed gameplay, audio and movement on the handheld, with
+a clean exit. The log showed 50,002,464 linked bytes recovered, 896
+duplicate bytes skipped, zero rejected ranges, and 220,577 draws.
+Heavy intervals measured 13–15 FPS (43.1 ms guest, 20.8 ms GX and
+21.3 ms GL per frame in one interval); light screens reached 59.9 FPS.
+A 30-shader compile burst took 5.629 seconds.
+
+Default performance changes:
+- Read static CP configuration without draining the worker; still
+  synchronize status and read/write progress. Only read/link routing
+  changes drain or replay. Keep validated burst provenance, but reuse
+  fingerprints rather than calculating them twice.
+- Use the **local** Starlet programs.list and binary shader cache to
+  prebuild known missing shaders before gameplay. Startup workers stop
+  after preparation (90-second planning budget, plus finishing an
+  in-flight compile). Unknown shaders still compile synchronously:
+  no intentional skipping of draws. If shared EGL is unavailable,
+  fall back to synchronous first-use. Existing cache is preserved.
+- Sample XFB fingerprints every 300 fields, no routine forced swaps,
+  and capture every 1800 fields. Keep actual framebuffer resolution,
+  shading quality, texture semantics, all FIFO ordering safeguards,
+  GLES renderer, controls and audio unchanged.
+- Report avoided CP drains, configuration reads, replay rehashes,
+  and per-interval shader binary cache hits/misses/rejections/stores.
+- Extend the diagnostic to 240 seconds after startup (600-second
+  external watchdog) so there is time for a gameplay measurement.
+  START+SELECT still exits early.
+
+The baseline-perf flag selects v0.0.7 performance behavior, including
+old CP synchronization, duplicate fingerprint rehashing,
+no startup preparation, and frequent captures/fingerprints. Both
+modes use the same 240-second gameplay window for A/B. The new synthetic
+test checks CP configuration is side-effect free but status still
+synchronizes, and startup builder shutdown. CI does not measure real
+Mali performance or promise 30 FPS.
+
 ## Install / retest
 
 Extract the ARM64 artifact into the existing ports directory. Keep your own
 `Resident Evil Zero Disc1.iso`, saves and cache in `pocket-native-gc`.
 Replace launcher and binaries. Remove `headless.flag`, `profile.flag` and
-other comparison flags for the first v0.0.7 default run. Launch from Ports,
-allow the 120-second diagnostic to finish, then send `logs/runtime.log`.
+other comparison flags for the first v0.0.8 default run. Launch from Ports,
+allow the 240-second diagnostic to finish, then send `logs/runtime.log`.
 The captures are stored locally in a new subdirectory of `logs/captures`.
-A 300-second external watchdog covers stalls before retraces.
+A 600-second external watchdog covers stalls before retraces.
 
 Comparison modes: create one empty flag in the port directory, remove it
 before the next comparison.
 
 | Flag | Mode |
 | --- | --- |
+| baseline-perf.flag | Restore v0.0.7 synchronization, startup and diagnostic cadence for A/B. |
+| no-shader-prebuild.flag | Skip startup shader preparation only. |
+| capture.flag | Capture every 600 fields rather than 1800. |
 | no-link-replay.flag | Compare v0.0.5-style split-only recovery. |
 | legacy-fifo.flag | Disable split FIFO recovery for a v0.0.4-style comparison. |
 | fifo-probe.flag | Synthetic FIFO test without guest boot. |
