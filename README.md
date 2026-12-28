@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.5 — GX FIFO Recovery
+# Pocket Native GC v0.0.6 — GX Linked FIFO Replay
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -65,12 +65,32 @@ burst. The existing GLES/XFB smoke test remains. The existing shader
 cache is preserved; no shader lists or game-specific native hooks from
 other ports are copied.
 
+## v0.0.6 changes
+
+The v0.0.5 handheld run gathered 9,107,808 bytes, 8,941,568 unlinked;
+it decoded only 166,240 bytes and produced one draw and two copies.
+The split FIFO recovery consumed zero bytes. CP logs showed alternating
+rings, each programmed with nonzero CP distance while read was disabled
+and link enabled (0x0014). Enabling read (0x0015) left recorded commands
+in RAM; subsequent direct gather writes advanced read/write and zeroed
+the distance. This explains why unlinked-only recovery missed that case.
+
+Replay now honors valid programmed distance when switching to linked
+read-enabled mode, before a live linked burst may update CP pointers,
+and at normal flushes. The existing RAM range, alignment, distance and
+wrap safeguards apply; already submitted bytes are not replayed. Recovered
+linked and split bytes are reported separately. The synthetic FIFO probe
+adds a second ring filled with disabled CPU gather writes, enabling link
+then read before a new direct burst, and verifies exact order and counts.
+This is still an experimental CP model and is not a guarantee of a
+visible game frame. The previous behavior remains selectable.
+
 ## Install / retest
 
 Extract the ARM64 artifact into the existing ports directory. Keep your own
 `Resident Evil Zero Disc1.iso`, saves and cache in `pocket-native-gc`.
 Replace launcher and binaries. Remove `headless.flag`, `profile.flag` and
-other comparison flags for the first v0.0.5 default run. Launch from Ports,
+other comparison flags for the first v0.0.6 default run. Launch from Ports,
 allow the 120-second diagnostic to finish, then send `logs/runtime.log`.
 The captures are stored locally in a new subdirectory of `logs/captures`.
 A 300-second external watchdog covers stalls before retraces.
@@ -80,6 +100,7 @@ before the next comparison.
 
 | Flag | Mode |
 | --- | --- |
+| no-link-replay.flag | Compare v0.0.5-style split-only recovery. |
 | legacy-fifo.flag | Disable split FIFO recovery for a v0.0.4-style comparison. |
 | fifo-probe.flag | Synthetic FIFO test without guest boot. |
 | force-present.flag | Force a presentation every 2 fields instead of every 60. |

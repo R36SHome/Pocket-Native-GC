@@ -45,6 +45,11 @@ jobs:
           git -C upstream apply --check ../patches/0004-gx-split-fifo.patch
           git -C upstream apply ../patches/0004-gx-split-fifo.patch
           git -C upstream diff --check
+      - name: Apply v0.0.6 linked FIFO replay
+        run: |
+          git -C upstream apply --check ../patches/0005-gx-linked-replay.patch
+          git -C upstream apply ../patches/0005-gx-linked-replay.patch
+          git -C upstream diff --check
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
@@ -58,7 +63,7 @@ jobs:
           SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 DISPLAY_WIDTH=800 DISPLAY_HEIGHT=600 PNGC_DISPLAY_PROBE=1 PNGC_XFB_PROBE=1 PNGC_FIFO_PROBE=1 \
             xvfb-run -a -s '-screen 0 800x600x24' timeout 30 build/pocket-native-gc unused.iso /tmp/pngc-probe/saves /tmp/pngc-probe/cache 2>&1 | tee /tmp/pngc-probe/display.log
           grep -F 'Display: 800x600' /tmp/pngc-probe/display.log
-          grep -F 'GX FIFO probe: PASS' /tmp/pngc-probe/display.log
+          grep -F 'prefilled linked FIFO before new burst)' /tmp/pngc-probe/display.log
           grep -F 'XFB probe: PASS' /tmp/pngc-probe/display.log
           grep -F 'Display: probe completed (no guest boot)' /tmp/pngc-probe/display.log
       - name: Package diagnostic
@@ -68,12 +73,12 @@ jobs:
           cp launcher/*.sh dist/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.5 GX FIFO Recovery\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.6 GX Linked FIFO Replay\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.5-arm64
+          name: Pocket-Native-GC-v0.0.6-arm64
           path: dist/
 
