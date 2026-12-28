@@ -95,11 +95,21 @@ jobs:
           python3 tools/optimize_native_dev6.py upstream
           git -C upstream diff --check
           git -C upstream/third_party/starlet diff --check
+      - name: Apply dev7 worker and paired-single optimizations
+        run: |
+          python3 tools/optimize_sync_dev7.py upstream
+          git -C upstream diff --check
+          git -C upstream/third_party/starlet diff --check
+      - name: Quantized paired-single parity tests (ARM64 synthetic)
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Iupstream/runtime/include -Iupstream/third_party/starlet/include tools/test_psq_dev7.cpp -o /tmp/pngc-psq-test
+          /tmp/pngc-psq-test
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS=-mtune=cortex-a35 -DCMAKE_CXX_FLAGS=-mtune=cortex-a35 -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
           cmake --build build --parallel 2
           ctest --test-dir build --output-on-failure
+          PNGC_LEGACY_GX_WORKER=1 ctest --test-dir build -R '^gx_sync$' --output-on-failure --no-tests=error
           python3 -m py_compile tools/inspect_iso.py
       - name: Display and synthetic XFB smoke test (CI only, no guest or real R36S)
         run: |
@@ -147,12 +157,12 @@ jobs:
           cp launcher/hardware.sh dist/pocket-native-gc/bin/
           cp upstream/LICENSE dist/pocket-native-gc/LICENSE
           cp upstream.lock README.md dist/pocket-native-gc/
-          printf "v0.0.11-dev6 Native Performance Optimization - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
+          printf "v0.0.11-dev7 CPU & Command Processor Optimization - Unlimited Play\n" > dist/pocket-native-gc/bin/VERSION
           file dist/pocket-native-gc/bin/*
           ldd dist/pocket-native-gc/bin/gc-headless-gcbe
           ldd dist/pocket-native-gc/bin/pocket-native-gc
       - uses: actions/upload-artifact@v4
         with:
-          name: Pocket-Native-GC-v0.0.11-dev6-arm64
+          name: Pocket-Native-GC-v0.0.11-dev7-arm64
           path: dist/
 

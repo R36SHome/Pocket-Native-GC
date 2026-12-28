@@ -12,6 +12,7 @@ cat > "$root/bin/pocket-native-gc" <<'MOCK'
 printf '%s\n' "$@" > "$MOCK_ARGS"
 printf '%s\n' "${PNGC_ASYNC_EFB_POKE-unset}" "${PNGC_FULL_DEPTH_READBACK-unset}" "${PNGC_LATE_GL_SEGMENTS-unset}" > "$MOCK_ENV"
 printf '%s\n' "${PNGC_EARLY_GL_SEGMENTS-unset}" "${PNGC_LEGACY_DEPTH_POINT-unset}" "${PNGC_NO_AUTO_CPU_PROFILE-unset}" > "$MOCK_DEV6"
+printf '%s\n' "${PNGC_LEGACY_GX_WORKER-unset}" "${PNGC_LEGACY_PSQ-unset}" > "$MOCK_DEV7"
 MOCK
 cat > "$base/mock/timeout" <<'MOCK'
 #!/bin/bash
@@ -21,7 +22,7 @@ shift 3
 exec "$@"
 MOCK
 chmod +x "$base/mock/timeout" "$root/bin/pocket-native-gc"
-export PATH="$base/mock:$PATH" MOCK_ARGS="$base/args" MOCK_TIMEOUT="$base/timeout" MOCK_ENV="$base/env" MOCK_DEV6="$base/dev6"
+export PATH="$base/mock:$PATH" MOCK_ARGS="$base/args" MOCK_TIMEOUT="$base/timeout" MOCK_ENV="$base/env" MOCK_DEV6="$base/dev6" MOCK_DEV7="$base/dev7"
 run() { rm -f "$MOCK_ARGS" "$MOCK_TIMEOUT"; bash "$base/launch.sh"; [[ -s "$MOCK_ARGS" ]]; }
 run
 ! grep -qx -- --seconds "$MOCK_ARGS"
@@ -72,3 +73,19 @@ echo "Dev6 launcher: PASS (comparison flags isolated, no timer)"
 echo "Pipeline launcher: PASS (isolated late segments comparison)"
 echo "Depth launcher: PASS (async retired, comparison flag isolated)"
 echo "Launcher timer: PASS (normal unlimited, menu profile, menu off, legacy profile)"
+# dev7 comparison flags are independent and default to optimized worker/PSQ.
+export PNGC_LEGACY_GX_WORKER=1 PNGC_LEGACY_PSQ=1
+run
+[[ "$(cat "$MOCK_DEV7")" == $'unset\nunset' ]]
+touch "$root/legacy-gx-worker.flag"
+run
+[[ "$(cat "$MOCK_DEV7")" == $'1\nunset' ]]
+rm "$root/legacy-gx-worker.flag"
+touch "$root/legacy-psq.flag"
+run
+[[ "$(cat "$MOCK_DEV7")" == $'unset\n1' ]]
+rm "$root/legacy-psq.flag"
+run
+[[ "$(cat "$MOCK_DEV7")" == $'unset\nunset' ]]
+! grep -qx -- --seconds "$MOCK_ARGS"
+echo "Dev7 launcher: PASS (independent rollback flags, no timer)"

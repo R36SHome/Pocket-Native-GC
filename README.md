@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.11-dev6 — Native Performance Optimization
+# Pocket Native GC v0.0.11-dev7 — CPU & Command Processor Optimization
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -413,3 +413,34 @@ FIFO/renderer/menu/XFB probes, and verifies launcher flags and unlimited
 play. CI is not Mali/R36S validation. Use identical scenes and settings
 (half=0, frameskip=0, vsync=0, profile=0); play at least 90 seconds and
 exit normally. Send runtime.log and, if present, cpu-hotspots.txt.
+
+## v0.0.11-dev7 — CPU & Command Processor Optimization
+
+The comparable dev6 handheld samples measured 17.12 fresh frames/s versus
+14.22 for dev5 (+20.3%), at native 640x480 and frameskip=0. Profiling of the
+dev6 binary identified synchronous EFB reads and CP writes as major host
+wait sites. CP link-off must still drain pending graphics commands before
+the guest can safely reuse RAM. The dev7 experiment does **not** remove
+that barrier, change command ordering, or enable asynchronous EFB pokes.
+
+- Separate GX worker wait notifications for queue capacity and completed
+  work; queue-drain waiters no longer need to wake at every intermediate
+  command completion. A bounded pool recycles consumed FIFO buffers
+  (up to eight buffers of 4–16 KiB capacity). All original predicates,
+  execution order, memory lifetimes and completion publication remain.
+- Specialize the integer GQR paired-single load/store runtime helpers
+  for U8/U16/S8/S16, retaining per-lane access, scaling, saturation,
+  NaN handling and original fallbacks for float, reserved types and
+  MMIO/gather. No generated guest code or shader cache format changes.
+- Retain dev6 adaptive D24 point readbacks, native EFB, original GL segment
+  policy, normal unlimited gameplay and existing profiler. New GX worker
+  counters expose completion notifications, premature wakeups and buffer
+  reuse. The startup log reports which helper/worker paths are selected.
+
+No flag is required. Optional **legacy-gx-worker.flag** (old worker) and
+**legacy-psq.flag** (old PSQ helper) in the port root isolate each comparison.
+Remove them for the default. No frameskip or half-resolution is required.
+The CI runs synthetic PSQ parity tests (73,748 checks), GX FIFO/synchronization
+tests including a held queue and ordered tasks in both worker modes, and
+the existing display and launcher checks. Actual R36S performance and
+compatibility remain to be measured in the same gameplay scene.
