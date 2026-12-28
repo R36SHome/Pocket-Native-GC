@@ -35,6 +35,8 @@ if [ ! -f headless.flag ]; then
     [ ! -f stock-performance.flag ] || export PNGC_MENU_GOVERNOR=1
     [ ! -f profile-gameplay.flag ] || export PNGC_MENU_PROFILE=1
   fi
+  unset PNGC_ASYNC_EFB_POKE
+  [ ! -f async-efb-poke.flag ] || export PNGC_ASYNC_EFB_POKE=1
   [ ! -f baseline-perf.flag ] || export PNGC_BASELINE_PERF=1
   [ ! -f no-shader-prebuild.flag ] || export PNGC_NO_SHADER_PREBUILD=1
   [ ! -f no-link-replay.flag ] || export PNGC_NO_LINK_REPLAY=1
