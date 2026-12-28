@@ -1,4 +1,4 @@
-# Pocket Native GC v0.0.11-dev4 — Stability & EFB Readback
+# Pocket Native GC v0.0.11-dev5 — GX/GL Pipeline
 
 Experimental GameCube runtime compatibility diagnostic for R36S / ArcherOS.
 Not a playable port; no game files are distributed. Upstream:
@@ -310,3 +310,48 @@ Keep performance.cfg with half=0, frameskip=0 and profile=0; preserve saves and
 cache. Device validation and a manual START+SELECT exit remain necessary.
 The normal launch remains unlimited; independent recovery from a hard hang
 is not implemented. No CP barriers have been weakened in this version.
+
+## v0.0.11-dev5 — GX/GL Pipeline
+
+On the R36S, dev4 ran at about 14.5 FPS in the final sustained gameplay
+samples, with full EFB resolution and frameskip off. It made 1,745 exact
+one-pixel depth reads, zero whole-frame promotions and no point cache hits.
+The point path therefore worked, but the guest still waited about 26.75 ms
+per EFB read in the last 40-second window. These waits were 64.92% of measured
+GX drain time; CP routing barriers accounted for 34.36%. This does not
+identify a pure GPU execution time. CPU/GPU clocks remained 1416/600 MHz.
+
+The new default hands a populated direct-rendering segment to the existing
+GL submission thread once it holds at least 64 draw records. The original
+order, owned draw/state data, framebuffer formats, cache and synchronous
+EFB read/write/CP barriers remain; no explicit glFlush, GPU fence, speculative
+read, frame skip, or resolution change is introduced. The recording thread
+can decode subsequent draws while GL issues the prior segment. This does
+not run on a GL-inline path or while an opt-in skipped frame is recorded.
+More segments could reduce batching or increase driver overhead, so a gain
+on Mali is not guaranteed. The isolated late-gl-segments.flag restores
+dev4's original segment policy without changing the depth path or other
+settings. No flag is needed for the new default.
+
+EFB stages now reports (cumulative interval deltas in milliseconds):
+- prepare: the recording thread's pre-peek flush/prepare, including cache hits;
+- queue: time from synchronous GL submission to the start of its task,
+  including waiting for room in the submission queue;
+- settle: earlier deferred clears/tile copies in the read task;
+- pack: depth packing GL calls, including their CPU-side driver time;
+- pixels: synchronous read_efb_pixels (glReadPixels at full resolution;
+  also includes expansion at half scale);
+- finish: remaining task work / completion notification / caller overhead.
+These are wall-clock measurements, not GPU timer-query results. Read stages
+exclude strip and token snapshot reads. Counters for the new stages are
+atomic and use the same synchronous task completion as the original path.
+GX CP route additionally attributes the existing drain waits by read-off,
+link-off, link-on or other; no CP barrier has been bypassed or relaxed.
+
+CI shares the existing fake GLES object library and exercises early
+segment submission, draw count/order, disabled early submission during
+frame skipping, synchronous depth stage accounting, and the prior synthetic
+Mesa point/full parity probes at full and half scale. The mock launcher
+checks that the new comparison flag is isolated and the old unsafe flag
+remains retired. The handheld run must still measure actual performance;
+keep the same scene, frameskip=0, half=0, vsync=0 and profile=0.

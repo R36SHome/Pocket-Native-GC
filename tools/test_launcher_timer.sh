@@ -10,7 +10,7 @@ touch "$root/Resident Evil Zero Disc1.iso" "$root/bin/gcbe" "$root/bin/gc-headle
 cat > "$root/bin/pocket-native-gc" <<'MOCK'
 #!/bin/bash
 printf '%s\n' "$@" > "$MOCK_ARGS"
-printf '%s\n' "${PNGC_ASYNC_EFB_POKE-unset}" "${PNGC_FULL_DEPTH_READBACK-unset}" > "$MOCK_ENV"
+printf '%s\n' "${PNGC_ASYNC_EFB_POKE-unset}" "${PNGC_FULL_DEPTH_READBACK-unset}" "${PNGC_LATE_GL_SEGMENTS-unset}" > "$MOCK_ENV"
 MOCK
 cat > "$base/mock/timeout" <<'MOCK'
 #!/bin/bash
@@ -46,12 +46,20 @@ grep -qx 600 "$MOCK_TIMEOUT"
 # A stale flag and inherited environment cannot enable the retired async path.
 rm -f "$root/profile.flag"
 touch "$root/async-efb-poke.flag"
-export PNGC_ASYNC_EFB_POKE=1 PNGC_FULL_DEPTH_READBACK=1
+export PNGC_ASYNC_EFB_POKE=1 PNGC_FULL_DEPTH_READBACK=1 PNGC_LATE_GL_SEGMENTS=1
 run
-[[ "$(cat "$MOCK_ENV")" == $'unset\nunset' ]]
+[[ "$(cat "$MOCK_ENV")" == $'unset\nunset\nunset' ]]
 grep -F 'Ignoring retired async-efb-poke.flag' "$root/logs/runtime.log"
 touch "$root/full-depth-readback.flag"
 run
-[[ "$(cat "$MOCK_ENV")" == $'unset\n1' ]]
+[[ "$(cat "$MOCK_ENV")" == $'unset\n1\nunset' ]]
+rm -f "$root/full-depth-readback.flag"
+touch "$root/late-gl-segments.flag"
+run
+[[ "$(cat "$MOCK_ENV")" == $'unset\nunset\n1' ]]
+rm -f "$root/late-gl-segments.flag"
+run
+[[ "$(cat "$MOCK_ENV")" == $'unset\nunset\nunset' ]]
+echo "Pipeline launcher: PASS (isolated late segments comparison)"
 echo "Depth launcher: PASS (async retired, comparison flag isolated)"
 echo "Launcher timer: PASS (normal unlimited, menu profile, menu off, legacy profile)"
