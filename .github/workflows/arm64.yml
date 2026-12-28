@@ -20,6 +20,10 @@ jobs:
           git -C upstream checkout "$(cat upstream.lock)"
           git -C upstream submodule update --init --recursive
           git -C upstream submodule status --recursive
+      - name: Fix missing upstream C++ header
+        run: |
+          sed -i '/^#include <cstdlib>/i #include <algorithm>' upstream/runtime/src/dsp.cpp
+          git -C upstream diff -- runtime/src/dsp.cpp
       - name: Build and test
         run: |
           cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGC_BACKEND=ON -DGC_TESTS=ON -DGC_FRONTEND=ON -DSTARLET_GLES=ON
